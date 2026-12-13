@@ -51,6 +51,12 @@ private const val HEAL_COOLDOWN_MS = 8_000L
 private const val BUSY_RETRY_BEFORE_HEAL = 3
 
 /**
+ * 分片请求被 CDN 偶发回 200（忽略 Range）时，先原地重试几次再回退单连接。
+ * 只要有一个分片触发 200 就把整个任务打回 1 路，实测 UC 会从 512 路掉到 3～9 路。
+ */
+private const val RANGE_RETRY_BEFORE_FALLBACK = 3
+
+/**
  * 读缓冲大小。
  *
  * 注意：这些缓冲是**每条 worker 各一份**，128 路并发时内存是线性放大的
@@ -181,6 +187,26 @@ private class SlowStartGate(maxWorkersInit: Int) {
         maxWorkers = v
         if (allowed > v) allowed = v
         lock.notifyAll()
+    }
+
+    /** 全局连接上限：只把天花板压下来，不主动抬高自适应收缩后的值。 */
+    fun capTo(newMax: Int) = synchronized(lock) {
+        val v = newMax.coerceAtLeast(1)
+        if (maxWorkers > v) {
+            maxWorkers = v
+            if (allowed > v) allowed = v
+            lock.notifyAll()
+        }
+    }
+
+    /** 别的任务结束后把闲置额度还回来；只在之前确实是被全局额度卡住时才抬。 */
+    fun raiseTo(target: Int) = synchronized(lock) {
+        val v = target.coerceAtLeast(1)
+        if (maxWorkers < v) {
+            maxWorkers = v
+            allowed = v
+            lock.notifyAll()
+        }
     }
 
     /**
@@ -387,6 +413,46 @@ private fun worthReconnect(bps: Double, remainingBytes: Long, costMs: Long): Boo
     return remainingBytes * 1000.0 / bps > costMs
 }
 
+/**
+ * 全应用连接许可：不管有多少个任务、每个任务开多少片，同时在途的 HTTP 连接都不超过上限。
+ * 拿不到许可的 worker 在这里睡眠等待，不会创建新的 OkHttp 连接；这样 UI 的进度回调量
+ * 和线程切换次数都被压住，几十个任务同时跑也不会把前端卡死。
+ */
+private class ConnectionLimiter(private val limitProvider: () -> Int) {
+    @Volatile private var limit = limitProvider().coerceAtLeast(1)
+    private val lock = Object()
+    private var used = 0
+
+    fun refresh() {
+        limit = limitProvider().coerceAtLeast(1)
+        synchronized(lock) { lock.notifyAll() }
+    }
+
+    fun acquire(abort: () -> Boolean): Boolean {
+        while (true) {
+            synchronized(lock) {
+                if (used < limit) {
+                    used++
+                    return true
+                }
+            }
+            if (abort()) return false
+            try {
+                Thread.sleep(50)
+            } catch (_: InterruptedException) {
+                return false
+            }
+        }
+    }
+
+    fun release() {
+        synchronized(lock) {
+            if (used > 0) used--
+            lock.notifyAll()
+        }
+    }
+}
+
 private data class ProbeResult(val status: Int, val supportsRange: Boolean, val totalBytes: Long)
 
 private fun probeUrl(url: String, headers: Map<String, String>): ProbeResult {
@@ -445,8 +511,15 @@ class DownloadManager(private val context: Context) {
     private val notified = ConcurrentHashMap.newKeySet<String>()
 
     private val limiter = RateLimiter { settings.maxTotalSpeedKB * 1024 }
+    private val connectionLimiter = ConnectionLimiter { settings.globalConnectionLimit }
 
     private val settings get() = AppContext.settingsStore
+
+    /** 设置页改动全局连接上限后立即生效，不必等下一次任务启动。 */
+    fun refreshConnectionLimit() {
+        connectionLimiter.refresh()
+        rebalanceConnections()
+    }
 
     @Volatile private var lastPersistAt = 0L
 
@@ -552,6 +625,29 @@ class DownloadManager(private val context: Context) {
 
     // ---------------- 调度 ----------------
 
+    /**
+     * 全局连接额度分配：保底 + 按「剩余字节数」加权。
+     *
+     * - 每个运行中的任务先拿保底，避免小文件只剩 1～2 路拖尾；
+     * - 剩下的额度按剩余字节数比例分给大文件，大文件快下完时会自动让位；
+     * - applyGlobalCap 只收紧全局限制造成的天花板，不会覆盖自适应主动收缩的结果。
+     */
+    private fun rebalanceConnections() {
+        val active = runners.filter { it.state == DownloadState.Running }
+        if (active.isEmpty()) return
+        val limit = settings.globalConnectionLimit.coerceAtLeast(1)
+        val floor = minOf(16, maxOf(1, limit / active.size))
+        val extraPool = (limit - floor * active.size).coerceAtLeast(0)
+        val weights = active.map { maxOf(1L, it.total - it.downloaded) }
+        val weightSum = weights.sum().coerceAtLeast(1L)
+        active.forEachIndexed { i, runner ->
+            val extra = if (extraPool > 0) {
+                (extraPool.toLong() * weights[i] / weightSum).toInt()
+            } else 0
+            runner.applyGlobalCap(floor + extra)
+        }
+    }
+
     private fun ensureMonitor() {
         if (monitorStarted) return
         monitorStarted = true
@@ -563,6 +659,7 @@ class DownloadManager(private val context: Context) {
                     if (running < limit) {
                         runners.firstOrNull { it.state == DownloadState.Pending }?.start()
                     }
+                    rebalanceConnections()
                     publish()
                     runners.filter {
                         it.state == DownloadState.Completed || it.state == DownloadState.Failed
@@ -876,6 +973,8 @@ class DownloadManager(private val context: Context) {
             paused.set(false)
             cancelled.set(false)
             error = ""
+            // 恢复/新启动时立刻参与全局分配，不等下一次 400ms 调度，避免沿用暂停前的旧额度
+            rebalanceConnections()
             Thread({ runEngine() }, "gezi-task-${spec.id.take(8)}").start()
         }
 
@@ -901,6 +1000,9 @@ class DownloadManager(private val context: Context) {
                 state = DownloadState.Paused
             }
             cancelAllCalls()
+            // 暂停即释放额度：先把自己的连接天花板降到最低，再让其他任务立刻拿回份额
+            applyGlobalCap(1)
+            rebalanceConnections()
             LogStore.i("Download", "任务已暂停：${spec.name}")
             // 引擎线程可能正在跑：等它自己收尾（finally 里会复位 runningFlag）。
             // 超时后就强制复位，否则这一次暂停之后永远无法恢复。
@@ -956,6 +1058,8 @@ class DownloadManager(private val context: Context) {
                 // 交给 start() 之前先脱离 Paused，UI 才能显示「下载中」而不是一直「已暂停」
                 state = DownloadState.Pending
                 start()
+                // start() 里已经重分配一次；这里再兜底一次，确保恢复瞬间额度已按剩余大小重算
+                rebalanceConnections()
             }, "gezi-resume-${spec.id.take(8)}").start()
         }
 
@@ -963,6 +1067,8 @@ class DownloadManager(private val context: Context) {
             cancelled.set(true)
             paused.set(false)
             if (state != DownloadState.Completed) state = DownloadState.Canceled
+            applyGlobalCap(1)
+            rebalanceConnections()
         }
 
         private fun runEngine() {
@@ -1149,6 +1255,29 @@ class DownloadManager(private val context: Context) {
 
         /** 累计成功换链次数。 */
         @Volatile private var healCount: Int = 0
+
+        /**
+         * 最近一次因「200 忽略 Range」而强制换链的时刻（整个任务共用）。
+         * 没有这道闸，512 个分片会在同一秒全部判定该换链，互相把对方刚建好的连接打断。
+         */
+        private val lastRangeHealAt = AtomicLong(0L)
+
+        /** 全局连接上限分摊到本任务的额度；只收紧，不覆盖自适应收缩结果。 */
+        @Volatile private var globalCap: Int = MAX_CHUNK_THREADS
+        @Volatile private var activeGate: SlowStartGate? = null
+
+        fun applyGlobalCap(value: Int) {
+            val v = value.coerceAtLeast(1)
+            val old = globalCap
+            globalCap = v
+            val g = activeGate ?: return
+            if (v < old) {
+                g.capTo(v)
+            } else if (v > old && g.ceiling() >= old) {
+                // 之前确实顶在全局额度上（不是自适应主动收缩），才把闲置额度还回来
+                g.raiseTo(minOf(threadsFor(spec), v))
+            }
+        }
 
         /** 当前自适应并发上限（gate 是局部变量，这里同步一份给详情页）。 */
         @Volatile private var concurrencyCap: Int = 0
@@ -1338,7 +1467,8 @@ class DownloadManager(private val context: Context) {
         private fun runChunkedDownload(targetFile: File, known: Long) {
             var raf: RandomAccessFile? = null
             try {
-                val effThreads = threadsFor(spec)
+                // 单任务并发还要受全局连接上限约束：不然 64 个任务 × 512 路会直接把前端拖死
+                val effThreads = minOf(threadsFor(spec), globalCap.coerceAtLeast(1))
                 var chunks = ChunkSplitter.split(known, effThreads)
                     .map { ResumeChunk(it.start, it.end, it.start) }
                 val fileIntact = targetFile.exists() && targetFile.length() == known
@@ -1375,6 +1505,8 @@ class DownloadManager(private val context: Context) {
                 val speedBytes = AtomicLong(0)
                 val fatal = java.util.concurrent.atomic.AtomicReference<Exception?>(null)
                 val gate = SlowStartGate(max(1, min(effThreads, chunks.size)))
+                activeGate = gate
+                gate.capTo(globalCap)
 
                 val workerCount = max(1, min(effThreads, chunks.size))
                 LogStore.i(
@@ -1625,6 +1757,7 @@ class DownloadManager(private val context: Context) {
                     error = e.message ?: e.javaClass.simpleName
                 }
             } finally {
+                activeGate = null
                 try {
                     raf?.close()
                 } catch (_: Exception) {
@@ -1634,19 +1767,27 @@ class DownloadManager(private val context: Context) {
 
         private fun downloadChunk(channel: FileChannel, chunk: ResumeChunk, speedBytes: AtomicLong) {
             var attempt = 0
+            var rangeUnsupportedHits = 0
             var zeroProgress = 0
             val watch = ChunkWatch()
-            activeChunks.incrementAndGet()
-            activeChunkMap[chunk.start] = chunk
             try {
                 while (true) {
                     if (cancelled.get() || paused.get()) return
                     if (chunk.position > chunk.end) return
                     var written = 0L
                     var status = 0
+                    // 不能在 inline 的 use{} 里 continue，用这两个标记把后续动作带回 while 主体
+                    var rangeHealed = false
+                    var rangeRetry = false
                     val gen = linkGeneration
                     val reqUrl = url
                     var call: okhttp3.Call? = null
+                    // 全局连接许可：拿不到就阻塞等待，绝不新开一条连接去挤压主线程。
+                    // 必须拿到许可后才计入「在跑连接」，否则等待中的 worker 也会被 UI 当成连接，
+                    // 各任务一加起来就会超过全局上限。
+                    if (!connectionLimiter.acquire { cancelled.get() || paused.get() }) return
+                    activeChunks.incrementAndGet()
+                    activeChunkMap[chunk.start] = chunk
                     try {
                         call = httpClient.newCall(
                             buildRequest(reqUrl, headers, chunk.position, chunk.end)
@@ -1667,9 +1808,40 @@ class DownloadManager(private val context: Context) {
                                         channel, chunk, speedBytes, gen, watch
                                     )
                                 }
-                                200 -> throw RangeUnsupportedException()
+                                200 -> {
+                                    // 分片请求被回 200 时响应体是整文件，绝不能写进当前分片。
+                                    // 先当作这条链的边缘节点临时不认 Range：强制换链（跳过冷却），
+                                    // 新链会从当前分片位置续；换不到再原地重试，
+                                    // 只有反复 200 才回退单连接——避免一个分片把 512 路打成个位数。
+                                    val now = System.currentTimeMillis()
+                                    val prev = lastRangeHealAt.get()
+                                    if (now - prev >= 1_000L &&
+                                        lastRangeHealAt.compareAndSet(prev, now) &&
+                                        healToNextLink(force = true)
+                                    ) {
+                                        rangeHealed = true
+                                    } else {
+                                        rangeUnsupportedHits++
+                                        retryCount.incrementAndGet()
+                                        if (rangeUnsupportedHits <= RANGE_RETRY_BEFORE_FALLBACK) {
+                                            LogStore.w(
+                                                "Download",
+                                                "分片 ${chunk.start} 收到 200（Range 被忽略），" +
+                                                    "原地重试 ${rangeUnsupportedHits}/$RANGE_RETRY_BEFORE_FALLBACK"
+                                            )
+                                            rangeRetry = true
+                                        } else {
+                                            throw RangeUnsupportedException()
+                                        }
+                                    }
+                                }
                                 else -> throw java.io.IOException("HTTP $status")
                             }
+                        }
+                        if (rangeHealed || rangeRetry) {
+                            if (rangeRetry) Thread.sleep(300L * rangeUnsupportedHits)
+                            attempt = 0
+                            continue
                         }
                     } catch (_: ReconnectSignal) {
                         // 换链了：本片已写入的部分保留，立刻用新链从当前位置续
@@ -1722,6 +1894,10 @@ class DownloadManager(private val context: Context) {
                         backoff(attempt)
                         continue
                     } finally {
+                        // 先撤销连接计数，再归还许可：界面上各任务之和不会越过全局上限
+                        activeChunkMap.remove(chunk.start)
+                        activeChunks.decrementAndGet()
+                        connectionLimiter.release()
                         call?.let { activeCalls.remove(it) }
                     }
                     if (chunk.position > chunk.end) return
@@ -1747,9 +1923,9 @@ class DownloadManager(private val context: Context) {
                     }
                 }
             } finally {
+                // 连接计数已随全局许可在内层 finally 归还，这里只清速度样本和完成计数
                 chunkBps.remove(chunk.start)
                 activeChunkMap.remove(chunk.start)
-                activeChunks.decrementAndGet()
                 if (chunk.position > chunk.end) chunkDone.incrementAndGet()
             }
         }

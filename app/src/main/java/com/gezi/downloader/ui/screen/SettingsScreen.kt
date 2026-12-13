@@ -46,6 +46,7 @@ fun SettingsScreen(vm: GeZiViewModel) {
     val themeMode by vm.themeMode.collectAsState()
     val concurrent by vm.concurrentTasks.collectAsState()
     val hddThreads by vm.hddThreads.collectAsState()
+    val globalLimit by vm.globalConnectionLimit.collectAsState()
     val uiSound by vm.uiSound.collectAsState()
     val maxSpeed by vm.maxTotalSpeed.collectAsState()
     val useProxy by vm.useSystemProxy.collectAsState()
@@ -83,6 +84,8 @@ fun SettingsScreen(vm: GeZiViewModel) {
                     onConcurrent = vm::setConcurrentTasks,
                     hddThreads = hddThreads,
                     onHddThreads = vm::setHddThreads,
+                    globalLimit = globalLimit,
+                    onGlobalLimit = vm::setGlobalConnectionLimit,
                     maxSpeed = maxSpeed,
                     onMaxSpeed = vm::setMaxTotalSpeed,
                     useProxy = useProxy,
@@ -213,6 +216,8 @@ private fun NetworkCard(
     onConcurrent: (Int) -> Unit,
     hddThreads: Int,
     onHddThreads: (Int) -> Unit,
+    globalLimit: Int,
+    onGlobalLimit: (Int) -> Unit,
     maxSpeed: Long,
     onMaxSpeed: (Long) -> Unit,
     useProxy: Boolean,
@@ -223,6 +228,7 @@ private fun NetworkCard(
     val colors = geziColors
     var showHddDialog by remember { mutableStateOf(false) }
     var showTaskDialog by remember { mutableStateOf(false) }
+    var showGlobalDialog by remember { mutableStateOf(false) }
 
     SettingsCardContainer(
         title = "网络与下载",
@@ -263,6 +269,13 @@ private fun NetworkCard(
                     }
                 }
             }
+        }
+
+        SettingsRow(
+            label = "全局连接数上限",
+            hint = "全软件同时在途的下载连接总数，范围 1 – $MAX_CHUNK_THREADS，默认 512。连接过多会让前端卡死，调低更稳。"
+        ) {
+            SecondaryButton("$globalLimit  路", { showGlobalDialog = true })
         }
 
         SettingsRow(
@@ -312,6 +325,21 @@ private fun NetworkCard(
         )
     }
 
+    if (showGlobalDialog) {
+        NumberDialog(
+            title = "全局连接数上限",
+            hint = "范围 1 – $MAX_CHUNK_THREADS，默认 512。所有任务共享这个额度，调低可防止前端卡顿。",
+            current = globalLimit,
+            range = 1..MAX_CHUNK_THREADS,
+            presets = GLOBAL_LIMIT_PRESETS,
+            onDismiss = { showGlobalDialog = false },
+            onConfirm = {
+                onGlobalLimit(it)
+                showGlobalDialog = false
+            }
+        )
+    }
+
     if (showTaskDialog) {
         NumberDialog(
             title = "同时下载任务数",
@@ -332,6 +360,9 @@ private fun NetworkCard(
 private val THREAD_PRESETS = listOf(32, 64, 128, 256, 512, 1024, 2048, 4096)
 
 private val TASK_PRESETS = listOf(1, 2, 3, 5, 8, 16, 32)
+
+/** 全局连接上限快捷档位，默认 512。 */
+private val GLOBAL_LIMIT_PRESETS = listOf(1, 8, 32, 64, 128, 256, 512, 1024, 2048, 4096)
 
 private val SPEED_OPTIONS = listOf(
     0L to "不限速（吃满宽带）",

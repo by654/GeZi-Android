@@ -36,6 +36,17 @@ class SettingsStore(context: Context) {
             .putInt("hdd_threads", v.coerceIn(1, MAX_CHUNK_THREADS))
             .apply()
 
+    /**
+     * 全应用同时存在的下载连接总数上限。
+     * 单文件并发 × 同时任务数很容易冲到几千条，线程切换 + 进度回调会把界面拖死；
+     * 默认值 512 足够跑满家用宽带，又不会让 Compose 状态更新压垮主线程。
+     */
+    var globalConnectionLimit: Int
+        get() = prefs.getInt("global_connection_limit", 512).coerceIn(1, MAX_CHUNK_THREADS)
+        set(v) = prefs.edit()
+            .putInt("global_connection_limit", v.coerceIn(1, MAX_CHUNK_THREADS))
+            .apply()
+
     /** 界面音效（按钮点击、任务完成/失败提示音）。 */
     var uiSound: Boolean
         get() = prefs.getBoolean("ui_sound", true)

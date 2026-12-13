@@ -19,6 +19,7 @@ import com.gezi.downloader.pan.PanProviderRegistry
 import com.gezi.downloader.pan.QuarkProviderAdapter
 import com.gezi.downloader.store.Account
 import com.gezi.downloader.store.HistoryItem
+import com.gezi.downloader.store.MAX_CHUNK_THREADS
 import com.gezi.downloader.util.LogStore
 import com.gezi.downloader.util.SoundFx
 import com.gezi.downloader.pan.XunleiAuth
@@ -130,6 +131,9 @@ class GeZiViewModel(app: Application) : AndroidViewModel(app) {
 
     private val _hddThreads = MutableStateFlow(settingsStore.hddThreads)
     val hddThreads: StateFlow<Int> = _hddThreads
+
+    private val _globalConnectionLimit = MutableStateFlow(settingsStore.globalConnectionLimit)
+    val globalConnectionLimit: StateFlow<Int> = _globalConnectionLimit
 
     private val _uiSound = MutableStateFlow(settingsStore.uiSound)
     val uiSound: StateFlow<Boolean> = _uiSound
@@ -1084,6 +1088,13 @@ class GeZiViewModel(app: Application) : AndroidViewModel(app) {
     fun setHddThreads(value: Int) {
         _hddThreads.value = value
         settingsStore.hddThreads = value
+    }
+
+    fun setGlobalConnectionLimit(value: Int) {
+        val v = value.coerceIn(1, MAX_CHUNK_THREADS)
+        _globalConnectionLimit.value = v
+        settingsStore.globalConnectionLimit = v
+        downloadManager.refreshConnectionLimit()
     }
 
     fun setUiSound(value: Boolean) {
