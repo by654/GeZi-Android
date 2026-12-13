@@ -198,6 +198,26 @@ class GeZiViewModel(app: Application) : AndroidViewModel(app) {
     private val _updateInfo = MutableStateFlow<UpdateInfo?>(null)
     val updateInfo: StateFlow<UpdateInfo?> = _updateInfo
 
+    // 强制更新：命中 Release Markdown 协议后，整个 UI 只剩更新入口。
+    private val _forceUpdate = MutableStateFlow<ForceUpdateInfo?>(null)
+    val forceUpdate: StateFlow<ForceUpdateInfo?> = _forceUpdate
+
+    private val _forceUpdateChecking = MutableStateFlow(false)
+    val forceUpdateChecking: StateFlow<Boolean> = _forceUpdateChecking
+
+    private val _forceUpdateStatus = MutableStateFlow("")
+    val forceUpdateStatus: StateFlow<String> = _forceUpdateStatus
+
+    private val _forceDownloadId = MutableStateFlow("")
+    val forceDownloadId: StateFlow<String> = _forceDownloadId
+
+    private val forceCheckGuard = java.util.concurrent.atomic.AtomicBoolean(false)
+
+    init {
+        // 启动即检查强制更新协议；拿不到网络时静默放行，避免离线状态把软件锁死。
+        recheckForceUpdate()
+    }
+
     // ============================================================
     // 基础操作
     // ============================================================
@@ -1247,32 +1267,183 @@ class GeZiViewModel(app: Application) : AndroidViewModel(app) {
             _updateStatus.value = "正在检查…"
             _updateInfo.value = null
             try {
-                val headers = mutableMapOf<String, String>()
-                val resp = HttpClient.request(
-                    "GET",
-                    "https://api.github.com/repos/by654/GeZi-Android/releases/latest",
-                    headers, null, 15, 1
-                )
-                val obj = JsonUtil.obj(JsonUtil.parse(resp.body))
-                val tag = JsonUtil.asString(JsonUtil.get(obj, "tag_name")) ?: ""
-                val notes = JsonUtil.asString(JsonUtil.get(obj, "body")) ?: ""
-                val htmlUrl = JsonUtil.asString(JsonUtil.get(obj, "html_url")) ?: ""
-                if (tag.isEmpty()) {
+                val obj = fetchLatestReleaseJson(15)
+                if (obj == null) {
                     _updateStatus.value = "无法获取版本信息"
-                } else if (compareVersion(tag, BuildConfig.VERSION_NAME) > 0) {
-                    if (settingsStore.ignoredVersion == tag) {
-                        _updateStatus.value = "发现新版本 $tag（已忽略）"
-                    } else {
-                        _updateStatus.value = "发现新版本 $tag"
-                        _updateInfo.value = UpdateInfo(tag, notes.take(2000), htmlUrl)
-                    }
                 } else {
-                    _updateStatus.value = "当前已是最新版本 v${BuildConfig.VERSION_NAME}"
+                    // 同一个 Release 同时驱动普通更新提示与强制更新拦截
+                    applyForceUpdateProtocol(obj)
+                    val tag = obj.optString("tag_name").trim()
+                    val notes = obj.optString("body")
+                    val htmlUrl = obj.optString("html_url")
+                    if (tag.isEmpty()) {
+                        _updateStatus.value = "无法获取版本信息"
+                    } else if (compareVersion(tag, BuildConfig.VERSION_NAME) > 0) {
+                        if (settingsStore.ignoredVersion == tag) {
+                            _updateStatus.value = "发现新版本 $tag（已忽略）"
+                        } else {
+                            _updateStatus.value = "发现新版本 $tag"
+                            _updateInfo.value = UpdateInfo(tag, notes.take(2000), htmlUrl)
+                        }
+                    } else {
+                        _updateStatus.value = "当前已是最新版本 v${BuildConfig.VERSION_NAME}"
+                    }
                 }
             } catch (e: Exception) {
                 _updateStatus.value = "检查更新失败：${e.message}"
             } finally {
                 _checkingUpdate.value = false
+            }
+        }
+    }
+
+    /** 启动 / 强制更新页重试时调用。网络失败不清掉已有拦截，避免绕过强制更新。 */
+    fun recheckForceUpdate() {
+        if (!forceCheckGuard.compareAndSet(false, true)) return
+        viewModelScope.launch {
+            _forceUpdateChecking.value = true
+            _forceUpdateStatus.value = "正在检查更新要求…"
+            try {
+                val obj = fetchLatestReleaseJson(12)
+                if (obj != null) {
+                    applyForceUpdateProtocol(obj)
+                    val info = _forceUpdate.value
+                    _forceUpdateStatus.value = if (info == null) {
+                        ""
+                    } else {
+                        "当前版本 v${BuildConfig.VERSION_NAME}，请先更新到 v${info.latestVersion}"
+                    }
+                } else {
+                    _forceUpdateStatus.value = "暂时无法连接更新服务器，下载通道保持可用"
+                }
+            } catch (e: Exception) {
+                _forceUpdateStatus.value = "更新检查失败：${e.message ?: "网络不可达"}，下载通道保持可用"
+            } finally {
+                _forceUpdateChecking.value = false
+                forceCheckGuard.set(false)
+            }
+        }
+    }
+
+    private suspend fun fetchLatestReleaseJson(timeoutSeconds: Int): JSONObject? {
+        val headers = linkedMapOf(
+            "Accept" to "application/vnd.github+json",
+            "User-Agent" to "GeZi-Downloader-Android"
+        )
+        val token = settingsStore.githubToken
+        if (token.isNotBlank()) headers["Authorization"] = "Bearer ${token.trim()}"
+        val resp = HttpClient.request(
+            "GET",
+            "https://api.github.com/repos/by654/GeZi-Android/releases/latest",
+            headers, null, timeoutSeconds, 1
+        )
+        if (resp.status !in 200..299) throw PanApiException("GitHub 返回 HTTP ${resp.status}")
+        return JsonUtil.obj(JsonUtil.parse(resp.body))
+    }
+
+    /**
+     * 强制更新协议（只约定在 Release Markdown 里，不写进 Release 说明或 README）：
+     *   <!-- GEZI_FORCE_UPDATE: min=2.4.5.3 -->
+     * 最低版本可以省略；省略时只要命中标记就强制。
+     */
+    private fun applyForceUpdateProtocol(obj: JSONObject) {
+        val body = obj.optString("body").orEmpty()
+        val match = FORCE_UPDATE_MARKER.find(body)
+        if (match == null) {
+            _forceUpdate.value = null
+            return
+        }
+        val min = match.groupValues.getOrNull(1).orEmpty().trim().trimStart('v', 'V')
+        val latest = obj.optString("tag_name").orEmpty().trim().trimStart('v', 'V')
+        val required = min.ifEmpty { latest }
+        if (required.isNotEmpty() && compareVersion(required, BuildConfig.VERSION_NAME) <= 0) {
+            _forceUpdate.value = null
+            return
+        }
+        val apk = pickForceApk(obj)
+        val old = _forceUpdate.value
+        if (old != null && old.latestVersion == latest && old.minVersion == required &&
+            old.apkUrl == apk?.url && old.sha256 == apk?.sha256
+        ) {
+            return
+        }
+        if (old?.apkUrl != apk?.url) _forceDownloadId.value = ""
+        _forceUpdate.value = ForceUpdateInfo(
+            minVersion = required,
+            latestVersion = latest,
+            htmlUrl = obj.optString("html_url"),
+            apkUrl = apk?.url.orEmpty(),
+            apkName = apk?.name.orEmpty(),
+            apkSize = apk?.size ?: 0L,
+            sha256 = apk?.sha256.orEmpty()
+        )
+    }
+
+    /** 从 Release 资产里挑一个适配本机 ABI 的 APK；没有匹配项就退回第一个。 */
+    private fun pickForceApk(obj: JSONObject): ForceAsset? {
+        val arr = obj.optJSONArray("assets") ?: return null
+        val apks = (0 until arr.length()).mapNotNull { arr.optJSONObject(it) }
+            .map { a ->
+                val digest = a.optString("digest")
+                ForceAsset(
+                    name = a.optString("name"),
+                    url = a.optString("browser_download_url"),
+                    size = a.optLong("size"),
+                    sha256 = if (digest.startsWith("sha256:", true)) digest.substring(7) else ""
+                )
+            }
+            .filter { it.name.endsWith(".apk", true) && it.url.isNotEmpty() && !AbiTag.isNoiseForPhone(it.name) }
+        if (apks.isEmpty()) return null
+        val mine = AbiTag.current()
+        return apks.firstOrNull { AbiTag.of(it.name) == mine }
+            ?: apks.firstOrNull { AbiTag.of(it.name).isEmpty() || AbiTag.of(it.name) == "universal" }
+            ?: apks.firstOrNull { AbiTag.matches(it.name) }
+            ?: apks.firstOrNull()
+    }
+
+    /** 强制更新包走现有 GitHub 下载管线：加速节点 + 换链池 + 断点续传 + SHA-256 校验。 */
+    fun downloadForceUpdate() {
+        val info = _forceUpdate.value ?: return
+        val activeId = _forceDownloadId.value
+        if (activeId.isNotEmpty() && downloads.value.any {
+                it.task.id == activeId && it.progress.state in setOf(
+                    DownloadState.Pending, DownloadState.Running, DownloadState.Paused
+                )
+            }
+        ) {
+            _forceUpdateStatus.value = "更新包已在下载队列"
+            return
+        }
+        if (info.apkUrl.isEmpty()) {
+            _forceUpdateStatus.value = "这个 Release 没有附带 APK，请打开 Release 页下载"
+            return
+        }
+        viewModelScope.launch {
+            _forceUpdateStatus.value = "正在准备下载节点…"
+            try {
+                val candidates = GitHubCenter.candidates(info.apkUrl, settingsStore.githubAccel)
+                val id = UUID.randomUUID().toString()
+                downloadManager.enqueue(
+                    DownloadTask(
+                        id = id,
+                        name = info.apkName.ifEmpty { "GeZi-Update.apk" },
+                        url = candidates.firstOrNull() ?: info.apkUrl,
+                        referer = "https://github.com/",
+                        size = info.apkSize,
+                        panKind = PanKind.GitHub,
+                        fid = info.apkUrl,
+                        sha256 = info.sha256,
+                        headers = downloadHeadersFor(PanKind.GitHub),
+                        urls = candidates.drop(1),
+                        headerRefresher = { downloadHeadersFor(PanKind.GitHub) },
+                        refresher = { GitHubCenter.refreshUrl(info.apkUrl) },
+                        forceVerify = info.sha256.isNotEmpty()
+                    )
+                )
+                _forceDownloadId.value = id
+                _forceUpdateStatus.value = "更新包已加入下载队列"
+            } catch (e: Exception) {
+                _forceUpdateStatus.value = "准备下载失败：${e.message ?: "网络不可达"}"
             }
         }
     }
@@ -1375,6 +1546,30 @@ data class UpdateInfo(
     val version: String,
     val notes: String,
     val url: String
+)
+
+/** Release Markdown 里的强制更新协议：<!-- GEZI_FORCE_UPDATE: min=x.y.z --> */
+private val FORCE_UPDATE_MARKER = Regex(
+    """<!--\s*GEZI_FORCE_UPDATE\s*(?::\s*(?:min\s*=\s*)?([0-9][0-9A-Za-z.\-]*))?\s*-->""",
+    RegexOption.IGNORE_CASE
+)
+
+private data class ForceAsset(
+    val name: String,
+    val url: String,
+    val size: Long,
+    val sha256: String
+)
+
+/** 命中强制更新协议后的信息；UI 只剩下载/打开 Release/重试检查。 */
+data class ForceUpdateInfo(
+    val minVersion: String,
+    val latestVersion: String,
+    val htmlUrl: String,
+    val apkUrl: String,
+    val apkName: String,
+    val apkSize: Long,
+    val sha256: String
 )
 
 /** GitHub 页的界面状态。 */

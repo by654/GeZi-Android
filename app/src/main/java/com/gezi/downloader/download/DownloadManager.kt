@@ -4,6 +4,7 @@ import android.content.Context
 import com.gezi.downloader.AppContext
 import com.gezi.downloader.core.PanKind
 import com.gezi.downloader.pan.PanProviderRegistry
+import com.gezi.downloader.store.MAX_CHUNK_THREADS
 import com.gezi.downloader.util.LogStore
 import com.gezi.downloader.util.PublicSaver
 import com.gezi.downloader.util.SoundFx
@@ -61,8 +62,16 @@ private const val IO_BUFFER_BYTES = 128 * 1024
 /** 攒够这个量才真正 pwrite 一次，把随机写次数压到 1/4。 */
 private const val WRITE_BATCH_BYTES = 256 * 1024
 
-/** 自适应并发的最低保留数：再低就吃不满带宽了。 */
-private const val ADAPTIVE_MIN_WORKERS = 8
+/**
+ * 自适应并发的最低保留数：再低就吃不满带宽了。
+ *
+ * 之前是 8，实测两个坑：
+ * 1. 8 路对绝大多数 CDN 来说等于「没开并发」，速度直接掉到几百 KB/s；
+ * 2. 「恢复」的条件是「速度回到峰值 90%」，而服务端限速时速度永远回不到峰值，
+ *    于是收缩到 8 之后就再也回不去了 —— 表现为「下载时只有八路」且不会自愈。
+ * 现在下限 32，且恢复条件改成「相对收缩前有改善」即可回升。
+ */
+private const val ADAPTIVE_MIN_WORKERS = 32
 
 /** 收缩后观察多久再评估效果：太短会连续砍、太长又跟不上变化。 */
 private const val SHRINK_OBSERVE_MS = 12_000L
@@ -124,7 +133,7 @@ private object SpeedReconnectGovernor {
 /**
  * 并发闸门（原 SlowStartGate，现扩展为自适应）：
  *
- * 1. 慢启动：分批放行 worker，1 → 2 → 4 → 16 → 256…（平方增长），
+ * 1. 慢启动：分批放行 worker，1 → 4 → 16 → 64…（逐步放量），
  *    避免开局几百条连接同时建连被 CDN 判成异常流量。
  * 2. 自适应收缩：CDN 对瞬时并发是有惩罚的（阿里实测 128 路开局冲到 18MB/s，
  *    几秒后被限流塌到 1.2MB/s）。掉到峰值 40% 以下就主动砍掉 1/4 并发，
@@ -142,15 +151,22 @@ private class SlowStartGate(maxWorkersInit: Int) {
     /** 当前并发天花板。 */
     fun ceiling(): Int = maxWorkers
 
+    /**
+     * 慢启动爬坡：1 → 4 → 16 → 64 → 更高
+     *
+     * 原实现每一级都要等「有字节进展」才推进。
+     * 在慢速链路上（比如刚被收缩到 32 路）字节进展很慢，起步阶段会长时间
+     * 只有 2–4 路在跑。现在改成 4 倍增长，并配合按时间推进。
+     */
     fun advance(): Int = synchronized(lock) {
         val cap = maxWorkers
         val cur = allowed
         val next = when {
             cur >= cap -> cur
             cur < 1 -> 1
-            cur == 1 -> minOf(2, cap)
+            cur == 1 -> minOf(4, cap)
             cur > cap / cur -> cap
-            else -> minOf(cur * cur, cap)
+            else -> minOf(cur * 4, cap)
         }
         if (next > cur) {
             allowed = next
@@ -167,12 +183,24 @@ private class SlowStartGate(maxWorkersInit: Int) {
         lock.notifyAll()
     }
 
-    /** 速度恢复后慢慢加回，但不越过用户设定的上限。 */
+    /**
+     * 速度恢复后加回并发，不越过用户设定的上限。
+     *
+     * ⚠️ 原实现有两个坑：
+     * 1. `if (maxWorkers >= ceilingWanted) return` —— 天花板已经等于目标时直接返回，
+     *    但 `allowed`（真正放行的连接数）可能还停在低位，于是**永远上不来**。
+     * 2. 每次只加 `maxWorkers / 2`，从 32 涨到 128 要好几轮，每轮间隔 12 秒，
+     *    等于几十秒都跑在低并发上。
+     * 现在：只要还没到目标就直接把 allowed 拉满，maxWorkers 也补齐。
+     */
     fun grow(ceilingWanted: Int) = synchronized(lock) {
-        if (maxWorkers >= ceilingWanted) return
-        maxWorkers = minOf(ceilingWanted, maxWorkers + maxOf(8, maxWorkers / 2))
+        val target = ceilingWanted.coerceAtLeast(1)
+        if (maxWorkers < target) {
+            maxWorkers = target
+        }
         if (allowed < maxWorkers) {
-            allowed = minOf(maxWorkers, allowed + maxOf(4, maxWorkers / 4))
+            // 直接放到天花板：并发不足时速度上不来，等着慢慢爬反而更慢
+            allowed = maxWorkers
             lock.notifyAll()
         }
     }
@@ -189,9 +217,15 @@ private class SlowStartGate(maxWorkersInit: Int) {
         lock.notifyAll()
     }
 
-    /** 换链后重新爬坡：等待中的 worker 重新排队，避免同一瞬间重建全部连接。 */
+    /**
+     * 换链后重新爬坡：等待中的 worker 重新排队，避免同一瞬间重建全部连接。
+     *
+     * 原实现把 allowed 清回 1，等于从零开始爬（1→2→4→16→…），
+     * 每次爬坡还要等「有字节进展」才推进，慢速网盘上换一次链要几十秒才恢复满速。
+     * 现在回到一半：既避免瞬间重建全部连接，又不至于重新爬坡。
+     */
     fun reset() = synchronized(lock) {
-        allowed = 1
+        allowed = maxOf(1, maxWorkers / 2)
         lock.notifyAll()
     }
 
@@ -277,7 +311,7 @@ private class RateLimiter(private val limitProvider: () -> Long) {
  *
  * 为什么不能用 HTTP/2：夸克/UC 的 CDN 是「按 TCP 连接」限速的，
  * 而 OkHttp 的 HTTP/2 会把同主机的几百个 Range 请求多路复用到 5 条以内的 TCP 上，
- * 于是 256 个分片共享 5 条连接的配额 —— 实测掉到 99KB/s（每条约 20KB/s）。
+ * 于是几百个分片共享 5 条连接的配额 —— 实测掉到 99KB/s（每条约 20KB/s）。
  * 走 HTTP/1.1 时每个并发分片各自一条 TCP，才对应 Windows 版「一个分片一条连接」的模型。
  * 同时 H2 的 64KB 流控窗口在几百个流上会造成严重队头阻塞。
  * 302 跳转仍由 OkHttp 保留 Range / Cookie / Referer，不会落回 HttpURLConnection 丢头的老坑。
@@ -292,8 +326,16 @@ private val httpClient: okhttp3.OkHttpClient by lazy {
         .followRedirects(true)
         .followSslRedirects(true)
         .retryOnConnectionFailure(true)
-        // 池子放大到 256：并发 128 + 多任务并行时，池子太小会让请求排队等连接。
-        .connectionPool(okhttp3.ConnectionPool(256, 5, java.util.concurrent.TimeUnit.MINUTES))
+        // 连接池按用户上限开足，不再设置任何固定路数天花板。
+        // 池子只是「允许同时存在多少条连接」，没那么多并发时不会预占内存。
+        .connectionPool(okhttp3.ConnectionPool(MAX_CHUNK_THREADS, 5, java.util.concurrent.TimeUnit.MINUTES))
+        // ⚠️ 关键：OkHttp 的 Dispatcher 默认只允许 64 个在途请求、同主机 5 个，
+        // 同步 execute() 也受这个限制。不开大的话，即使分片数和连接池都放开，
+        // 第 65 个请求仍会在队列里排队，表现为「并发上不去」。
+        .dispatcher(okhttp3.Dispatcher().apply {
+            maxRequests = MAX_CHUNK_THREADS
+            maxRequestsPerHost = MAX_CHUNK_THREADS
+        })
         // 只走 HTTP/1.1：每个分片独占一条 TCP，避免几百个 Range 复用到 5 条连接后被按连接限速
         .protocols(listOf(okhttp3.Protocol.HTTP_1_1))
         .build()
@@ -556,19 +598,22 @@ class DownloadManager(private val context: Context) {
     }
 
     /**
-     * 每个任务的并发分片数：网盘线程数与分片并发上限取小，再按可用堆给一道兜底。
+     * 每个任务的并发分片数：网盘线程数与分片并发上限取小。
+     *
      * 不再有速度档位天花板，用户填多少就用多少。
+     *
+     * ⚠️ 这里**不能**用 `settings.concurrentTasks` 做除数：
+     * 那是「同时下载几个文件」，跟「每个文件开几路连接」是两回事。
+     * 用户把并发任务数调到 99（几乎不限）时，
+     * 「堆大小 / 同时任务数 / 每片缓冲」会把单文件并发压到下限 8 路，
+     * 表现为「下载时只有八路」——这是实测踩过的坑。
+     *
+     * ⚠️ 也不再按堆大小算 memCap 硬上限：那会让用户设的高并发被悄悄砍掉。
+     * 这里完全跟随用户设定，只保留 1 这个物理下限。
      */
     private fun threadsFor(task: DownloadTask): Int {
-        // 每条 worker 的真实开销远不止缓冲：还有 Conscrypt 的 TLS 状态、OkHttp 的
-        // 连接对象、socket 收发缓冲。按 1MB/路 做预算比较稳（实测 128 路 × 1.25MB
-        // 在 192MB 堆上会直接 OOM）。
-        val perWorker = 1024L * 1024
-        val tasks = settings.concurrentTasks.coerceAtLeast(1)
-        val budget = Runtime.getRuntime().maxMemory() / tasks
-        val memCap = (budget / perWorker).toInt().coerceAtLeast(8)
-        val want = minOf(settings.threadsOf(task.panKind.name), settings.hddThreads, memCap)
-        return want.coerceIn(1, 4096)
+        val want = minOf(settings.threadsOf(task.panKind.name), settings.hddThreads)
+        return want.coerceIn(1, MAX_CHUNK_THREADS)
     }
 
     // ---------------- 单个任务 ----------------
@@ -698,6 +743,14 @@ class DownloadManager(private val context: Context) {
         @Volatile private var startedAt: Long = 0L
         @Volatile private var bytesAtStart: Long = 0L
 
+        /**
+         * 暂停区间不参与「已用时间 / 平均速度」。
+         * pausedTotalMs 是已经结算过的暂停时长；pausedAt 是当前这次暂停的开始时刻。
+         * 这样暂停时平均速度会被冻结，而不是随着墙钟时间继续下降。
+         */
+        @Volatile private var pausedTotalMs: Long = 0L
+        @Volatile private var pausedAt: Long = 0L
+
         /** 校验阶段的状态文字（"校验通过" / "校验失败" / "跳过"）。 */
         @Volatile private var verifyState: String = ""
 
@@ -734,11 +787,15 @@ class DownloadManager(private val context: Context) {
             if (s.peakSpeed > 0) globalPeakBps = s.peakSpeed.toDouble()
             s.speedHistory.forEach { pushSpeedSample(it) }
             if (s.elapsedMs > 0) {
-                // 反推起点，让「已用时间 / 平均速度」在重启后仍然自洽
+                // 反推起点，让「已用时间 / 平均速度」在重启后仍然自洽。
+                // 注意这里恢复的是「有效运行时间」，所以暂停中的任务要把起点再往前推一段，
+                // 让当前暂停区间从 elapsed 里被扣掉，界面看到的值与上次保存的一致。
                 val now = System.currentTimeMillis()
                 startedAt = now - s.elapsedMs
                 bytesAtStart = (s.downloaded - s.avgSpeed * (s.elapsedMs / 1000.0))
                     .toLong().coerceAtLeast(0)
+                pausedTotalMs = 0
+                pausedAt = if (s.state == DownloadState.Paused) now else 0
                 if (s.state == DownloadState.Completed || s.state == DownloadState.Failed ||
                     s.state == DownloadState.Canceled
                 ) {
@@ -776,24 +833,45 @@ class DownloadManager(private val context: Context) {
             )
         }
 
-        /** 已用时间：跑着的时候实时算，结束后停在 finishedAt。 */
+        /** 已用时间：只累计真正在跑的时间，暂停区间扣除，结束后停在 finishedAt。 */
         private fun elapsedMs(): Long {
             if (startedAt <= 0) return 0
             val end = if (finishedAt > 0) finishedAt else System.currentTimeMillis()
-            return (end - startedAt).coerceAtLeast(0)
+            var pauseMs = pausedTotalMs
+            if (pausedAt > 0) pauseMs += (end - pausedAt).coerceAtLeast(0)
+            return (end - startedAt - pauseMs).coerceAtLeast(0)
         }
 
-        /** 从启动时刻算起的平均速度。 */
+        /** 按有效运行时间算平均速度：暂停时字节和时间都不动，数值不会一路往下掉。 */
         private fun avgSpeed(): Long {
             if (startedAt <= 0) return 0
             val sec = (elapsedMs() / 1000.0).coerceAtLeast(0.5)
             return ((downloaded - bytesAtStart) / sec).toLong().coerceAtLeast(0)
         }
 
+        /** 进入暂停：冻结当前运行段；重复暂停不会重复计时。 */
+        private fun pauseClock() {
+            val now = System.currentTimeMillis()
+            if (startedAt > 0 && pausedAt == 0L && finishedAt == 0L) pausedAt = now
+        }
+
+        /** 离开暂停：把暂停区间结算掉，并让失败后重试的任务重新计时。 */
+        private fun resumeClock() {
+            val now = System.currentTimeMillis()
+            if (pausedAt > 0) {
+                pausedTotalMs += (now - pausedAt).coerceAtLeast(0)
+                pausedAt = 0
+            }
+            finishedAt = 0
+        }
+
         fun start() {
             // 冷却期间 monitor 会反复调用 start()，这里直接忽略
             if (paused.get()) return
             if (!runningFlag.compareAndSet(false, true)) return
+            // 恢复计时：结算暂停区间；失败后重试也要把终态冻结时间清掉，
+            // 否则「继续」后平均速度会一直停在失败那一刻。
+            resumeClock()
             state = DownloadState.Running
             paused.set(false)
             cancelled.set(false)
@@ -801,16 +879,84 @@ class DownloadManager(private val context: Context) {
             Thread({ runEngine() }, "gezi-task-${spec.id.take(8)}").start()
         }
 
+        /**
+         * 暂停。
+         *
+         * 原实现只置 `paused = true`，但引擎线程还在跑、runningFlag 还是 true：
+         * 于是 resume() → start() 被 `runningFlag.compareAndSet(false, true)` 挡掉，
+         * 表现为「暂停后再点继续没有反应」。
+         *
+         * 现在：置 paused 断流（worker 会自行退出），并在后台等引擎真正收尾后
+         * 复位 runningFlag，让「继续」能从干净状态重启。
+         *
+         * 注意：等待必须放到后台线程 —— 这个方法是在主线程被 UI 调用的，
+         * 在这里同步等待会卡住界面。
+         */
         fun pause() {
+            if (state == DownloadState.Completed || state == DownloadState.Canceled) return
+            // 先冻结计时，再断流；顺序反了会把断流等待时间算进已用时间。
+            pauseClock()
             paused.set(true)
             if (state == DownloadState.Running || state == DownloadState.Pending) {
                 state = DownloadState.Paused
             }
+            cancelAllCalls()
+            LogStore.i("Download", "任务已暂停：${spec.name}")
+            // 引擎线程可能正在跑：等它自己收尾（finally 里会复位 runningFlag）。
+            // 超时后就强制复位，否则这一次暂停之后永远无法恢复。
+            Thread({
+                val deadline = System.currentTimeMillis() + 3_000L
+                while (runningFlag.get() && System.currentTimeMillis() < deadline) {
+                    try {
+                        Thread.sleep(50)
+                    } catch (_: InterruptedException) {
+                        break
+                    }
+                }
+                if (runningFlag.get()) {
+                    runningFlag.set(false)
+                    LogStore.w("Download", "暂停超时，强制复位运行标记：${spec.name}")
+                }
+            }, "gezi-pause-${spec.id.take(8)}").start()
         }
 
+        /**
+         * 恢复。
+         *
+         * 两个坑：
+         * 1. 必须先清掉 paused，否则 start() 第一行 `if (paused.get()) return` 会直接返回；
+         * 2. pause() 的收尾复位跑在后台线程，如果此时 runningFlag 还是 true，
+         *    start() 会被 CAS 挡掉。所以这里要等 pause 收尾后再启动。
+         * 等待放在后台线程完成，主线程只做「标记为待启动」。
+         */
         fun resume() {
             if (state != DownloadState.Paused && state != DownloadState.Failed) return
-            start()
+            paused.set(false)
+            cancelled.set(false)
+            error = ""
+            // 注意：这里**不**把 state 置成 Pending —— monitor 会把 Pending 的任务
+            // 直接 start()，跟下面的后台线程抢启动（虽然 CAS 能挡住重复启动，
+            // 但顺序不可控）。保持 Paused，等引擎真正起来再改状态。
+            LogStore.i("Download", "任务恢复：${spec.name}")
+            Thread({
+                // 等 pause() 的收尾把 runningFlag 复位，最多等 3 秒
+                val deadline = System.currentTimeMillis() + 3_000L
+                while (runningFlag.get() && System.currentTimeMillis() < deadline) {
+                    try {
+                        Thread.sleep(50)
+                    } catch (_: InterruptedException) {
+                        break
+                    }
+                }
+                if (runningFlag.get()) {
+                    runningFlag.set(false)
+                    LogStore.w("Download", "恢复前强制复位运行标记：${spec.name}")
+                }
+                if (paused.get() || cancelled.get()) return@Thread
+                // 交给 start() 之前先脱离 Paused，UI 才能显示「下载中」而不是一直「已暂停」
+                state = DownloadState.Pending
+                start()
+            }, "gezi-resume-${spec.id.take(8)}").start()
         }
 
         fun cancel() {
@@ -1253,7 +1399,7 @@ class DownloadManager(private val context: Context) {
                                     activeChunks.get() <= 0L && chunkDone.get() >= chunkTotal.toLong()
                                 }
                                 if (finished()) break
-                                // 慢启动：先放 1 路确认能通，再 2→4→16→256 放量
+                                // 慢启动：先放 1 路确认能通，再 2→4→16→更高 放量
                                 val ok = gate.awaitTurn(w) {
                                     cancelled.get() || paused.get() || fatal.get() != null || finished()
                                 }
@@ -1285,7 +1431,7 @@ class DownloadManager(private val context: Context) {
                 workers.forEach { it.start() }
 
                 var lastBytes = 0L
-                var lastAdvanceBytes = 0L
+                var lastAdvanceAt = 0L
                 var ticks = 0
                 var lastResumeSave = System.currentTimeMillis()
                 var lastProgressBytes = -1L
@@ -1359,8 +1505,13 @@ class DownloadManager(private val context: Context) {
                     }
 
                     // ---- 自适应并发 ----
-                    // CDN 对瞬时并发有惩罚：阿里 128 路开局 18MB/s，几秒后塌到 1.2MB/s。
-                    // 掉到峰值 40% 以下就砍 1/4 并发（不打断在跑的连接），速度贴回峰值再慢慢加。
+                    // CDN 对瞬时并发是有惩罚的（阿里实测 128 路开局冲到 18MB/s，
+                    // 几秒后被限流塌到 1.2MB/s）。掉到峰值 40% 以下就砍 1/4 并发
+                    // （不打断在跑的连接），让服务器先「降温」。
+                    //
+                    // ⚠️ 但这只是**假设**：真实原因往往是服务端按账号限速，
+                    // 跟并发无关。所以收缩必须可逆，而且要有明确的退出条件，
+                    // 否则会一路砍到下限、再也回不去（实测表现为「只有八路」）。
                     if (ticks % 5 == 0 && now < known) {
                         val cap = gate.ceiling()
                         val peak = peakSmoothBps
@@ -1371,6 +1522,7 @@ class DownloadManager(private val context: Context) {
                         val meaningful = remain > known / 20 &&
                             activeChunks.get() >= maxOf(2, cap / 2)
                         val strained = peak > 2.0 * 1024 * 1024 && smoothBps < peak * 0.4
+
                         if (meaningful && strained && cap > ADAPTIVE_MIN_WORKERS) {
                             // 收缩后必须观察一段时间再看效果：UC 实测收缩 10 次、并发从 128 砍到 11，
                             // 速度反而从 1.2MB/s 掉到 400KB/s —— 说明根本不是并发的锅，是账号被限速。
@@ -1399,19 +1551,37 @@ class DownloadManager(private val context: Context) {
                                     }
                                 }
                             }
-                        } else if (peak > 0 && smoothBps > peak * 0.9 && cap < effThreads) {
-                            gate.grow(effThreads)
+                        } else if (cap < effThreads && clock - shrinkAt >= SHRINK_OBSERVE_MS) {
+                            // ---- 回升通道 ----
+                            // 原条件是「速度回到峰值 90%」，但服务端限速时速度**永远**
+                            // 回不到峰值，于是收缩到下限后就再也上不来（实测「只有八路」）。
+                            // 改成：只要当前速度不显著低于收缩时记录的速度，就认为
+                            // 「并发不是瓶颈」，把连接数加回去，让用户自己设定的上限生效。
+                            val notWorse = shrinkSpeed <= 0.0 || smoothBps >= shrinkSpeed * 0.9
+                            if (notWorse) {
+                                gate.grow(effThreads)
+                                if (gate.ceiling() >= effThreads) {
+                                    shrinkSpeed = 0.0
+                                    LogStore.i(
+                                        "Download",
+                                        "并发回升到 ${gate.ceiling()}（速度 ${(smoothBps / 1024).toLong()}KB/s，" +
+                                            "非并发瓶颈）"
+                                    )
+                                }
+                            }
                         }
                     }
 
-                    // 有进展才继续放量，卡住就不再堆连接
+                    // 放量的推进条件：**按时间**，不按字节进展。
+                    // 原先用「下载字节数增长」当条件，慢速时字节涨得慢，
+                    // 爬坡会长时间卡在低并发（实测表现为「只有几路」）。
                     if (gateResetRequested) {
                         gateResetRequested = false
                         gate.reset()
-                        lastAdvanceBytes = now
+                        lastAdvanceAt = System.currentTimeMillis()
                     }
-                    if (fatal.get() == null && now > lastAdvanceBytes) {
-                        lastAdvanceBytes = now
+                    if (fatal.get() == null && System.currentTimeMillis() - lastAdvanceAt >= 600L) {
+                        lastAdvanceAt = System.currentTimeMillis()
                         gate.advance()
                     }
                     maybeHealSlow()

@@ -73,6 +73,14 @@ fun GeZiRoot(vm: GeZiViewModel, initialPage: String? = null) {
 
     val message by vm.message.collectAsState()
 
+    // 强制更新命中后，整个应用只保留更新入口；原下载任务仍在后台照常跑。
+    val forceUpdate by vm.forceUpdate.collectAsState()
+    val force = forceUpdate
+    if (force != null) {
+        ForceUpdateScreen(vm, force)
+        return
+    }
+
     BoxWithConstraints(Modifier.fillMaxSize().background(colors.appBg)) {
         val wide = maxWidth >= 720.dp
         if (wide) {
