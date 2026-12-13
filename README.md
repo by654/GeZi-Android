@@ -3,7 +3,7 @@
 夸克 / UC / 阿里云盘 / 迅雷云盘 四网盘下载器 + GitHub Release 加速下载，由 Windows 版鸽子下载（WPF）移植重写。
 界面使用 Jetpack Compose，支持浅色 / 深色主题，侧边栏导航（平板常驻、手机抽屉）。
 
-- 当前版本：**v2.4.6**
+- 当前版本：**v2.4.5.2**
 - 包名：`com.gezi.downloader`
 - 最低系统：Android 7.0（API 24），目标 API 35
 
