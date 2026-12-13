@@ -20,6 +20,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.gezi.downloader.BuildConfig
 import androidx.compose.ui.unit.sp
 import com.gezi.downloader.ui.GeZiViewModel
 import com.gezi.downloader.ui.component.*
@@ -46,7 +47,7 @@ fun AboutScreen(vm: GeZiViewModel) {
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = pad, vertical = pad)
         ) {
-            // 品牌区
+            // 品牌区：标题与版本号独占一行，按钮单独一行右对齐，窄屏下不会互相挤压
             GeZiCard(Modifier.fillMaxWidth(), padding = 20.dp) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Box(
@@ -63,7 +64,7 @@ fun AboutScreen(vm: GeZiViewModel) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Text(
                                 "鸽子下载", fontSize = 20.sp, fontWeight = FontWeight.SemiBold,
-                                color = colors.textPrimary
+                                color = colors.textPrimary, maxLines = 1
                             )
                             Spacer(Modifier.width(8.dp))
                             Box(
@@ -72,18 +73,27 @@ fun AboutScreen(vm: GeZiViewModel) {
                                     .background(colors.surfaceSunken)
                                     .padding(horizontal = 7.dp, vertical = 2.dp)
                             ) {
-                                Text("v2.4.5", fontSize = 11.sp, color = colors.textSecondary)
+                                // 单行不换行：宽度不够时版本号会被挤成竖排
+                                Text(
+                                    "v${BuildConfig.VERSION_NAME}", fontSize = 11.sp, color = colors.textSecondary,
+                                    maxLines = 1, softWrap = false
+                                )
                             }
                         }
-                        TertiaryText("四家网盘免转存取直链 · 多线程分块下载", Modifier.padding(top = 4.dp))
-                    }
-                    Column(horizontalAlignment = Alignment.End) {
-                        SecondaryButton(
-                            if (checking) "检查中…" else "检查更新",
-                            { vm.checkUpdate() },
-                            icon = Icons.Filled.Refresh
+                        TertiaryText(
+                            "四家网盘免转存取直链 · 多线程分块下载",
+                            Modifier.padding(top = 4.dp),
+                            maxLines = 1
                         )
                     }
+                }
+                Spacer(Modifier.height(12.dp))
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                    SecondaryButton(
+                        if (checking) "检查中…" else "检查更新",
+                        { vm.checkUpdate() },
+                        icon = Icons.Filled.Refresh
+                    )
                 }
                 // 状态文字单独一行：塞在右侧列里会把品牌区和按钮一起挤扁（竖屏尤其明显）
                 if (status.isNotEmpty()) {
@@ -97,7 +107,7 @@ fun AboutScreen(vm: GeZiViewModel) {
             // 数据条
             GeZiCard(Modifier.fillMaxWidth(), padding = 16.dp) {
                 Row(Modifier.fillMaxWidth()) {
-                    StatItem("版本", "2.4.5", Modifier.weight(1f))
+                    StatItem("版本", BuildConfig.VERSION_NAME, Modifier.weight(1f))
                     StatItem("支持网盘", "4 家", Modifier.weight(1f))
                     StatItem("已登录", "${accounts.size} 个", Modifier.weight(1f))
                     StatItem("任务", "${tasks.size} 个", Modifier.weight(1f))
@@ -166,7 +176,7 @@ fun AboutScreen(vm: GeZiViewModel) {
                             "Copyright © 2026 GeZi", fontSize = 12.sp,
                             color = colors.textTertiary, modifier = Modifier.weight(1f)
                         )
-                        GhostButton("复制版本信息", { vm.toast("鸽子下载 v2.4.5（Android）") })
+                        GhostButton("复制版本信息", { vm.toast("鸽子下载 v${BuildConfig.VERSION_NAME}（Android）") })
                     }
                 }
             }
@@ -187,7 +197,7 @@ fun AboutScreen(vm: GeZiViewModel) {
 
     updateInfo?.let { info ->
         GeZiDialog("发现新版本 ${info.version}", { vm.dismissUpdate() }, width = 560.dp) {
-            TertiaryText("当前版本 v2.4.5 → 新版本 ${info.version}")
+            TertiaryText("当前版本 v${BuildConfig.VERSION_NAME} → 新版本 ${info.version}")
             Spacer(Modifier.height(12.dp))
             Box(
                 Modifier

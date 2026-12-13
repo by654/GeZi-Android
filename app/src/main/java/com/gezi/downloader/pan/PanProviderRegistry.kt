@@ -14,9 +14,10 @@ object PanProviderRegistry {
             AliyunClient(refresh, access, deviceId, privKey)
         }
         PanKind.Xunlei -> {
-            val (panToken, captcha, deviceId) = parseXunlei(credential)
-            XunleiClient(panToken, captcha).also { c ->
+            val (panToken, captcha, deviceId, refresh, sub) = parseXunlei(credential)
+            XunleiClient(panToken, captcha, refresh).also { c ->
                 if (deviceId.isNotEmpty()) c.deviceId = deviceId
+                c.sub = sub
             }
         }
     }
@@ -50,14 +51,22 @@ object PanProviderRegistry {
             XunleiTuple(
                 parts.getOrElse(0) { "" },
                 parts.getOrElse(4) { "" },
-                parts.getOrElse(3) { "" }
+                parts.getOrElse(3) { "" },
+                parts.getOrElse(1) { "" },
+                parts.getOrElse(2) { "" }
             )
         } else {
             // 裸 pan_token
-            XunleiTuple(credential, "", "")
+            XunleiTuple(credential, "", "", "", "")
         }
     }
 
     private data class AliyunTuple(val refresh: String, val access: String, val deviceId: String, val privKey: String)
-    private data class XunleiTuple(val panToken: String, val captcha: String, val deviceId: String)
+    private data class XunleiTuple(
+        val panToken: String,
+        val captcha: String,
+        val deviceId: String,
+        val refresh: String,
+        val sub: String
+    )
 }

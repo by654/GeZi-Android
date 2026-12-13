@@ -4,14 +4,18 @@ import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.gezi.downloader.AppContext
+import com.gezi.downloader.BuildConfig
 import com.gezi.downloader.core.*
 import com.gezi.downloader.download.*
 import com.gezi.downloader.pan.PanProviderRegistry
 import com.gezi.downloader.pan.QuarkProviderAdapter
 import com.gezi.downloader.store.Account
 import com.gezi.downloader.store.HistoryItem
-import com.gezi.downloader.store.SpeedTier
 import com.gezi.downloader.util.LogStore
+import com.gezi.downloader.util.SoundFx
+import com.gezi.downloader.pan.XunleiAuth
+import com.gezi.downloader.pan.XunleiProtocol
+import com.gezi.downloader.pan.XunleiWebToken
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -113,14 +117,14 @@ class GeZiViewModel(app: Application) : AndroidViewModel(app) {
     private val _themeMode = MutableStateFlow(settingsStore.themeMode)
     val themeMode: StateFlow<Int> = _themeMode
 
-    private val _speedTier = MutableStateFlow(settingsStore.speedTier)
-    val speedTier: StateFlow<Int> = _speedTier
-
     private val _concurrentTasks = MutableStateFlow(settingsStore.concurrentTasks)
     val concurrentTasks: StateFlow<Int> = _concurrentTasks
 
     private val _hddThreads = MutableStateFlow(settingsStore.hddThreads)
     val hddThreads: StateFlow<Int> = _hddThreads
+
+    private val _uiSound = MutableStateFlow(settingsStore.uiSound)
+    val uiSound: StateFlow<Boolean> = _uiSound
 
     private val _maxTotalSpeed = MutableStateFlow(settingsStore.maxTotalSpeedKB)
     val maxTotalSpeed: StateFlow<Long> = _maxTotalSpeed
@@ -227,17 +231,20 @@ class GeZiViewModel(app: Application) : AndroidViewModel(app) {
                 syncCredential(ref.kind, provider)
                 _message.value = "解析完成：共 ${list.size} 项"
                 LogStore.i("Share", "解析成功：${ref.kind} ${ref.shareId}，共 ${list.size} 项")
+                SoundFx.success()
                 historyStore.addHistory(HistoryItem(text, text, ref.kind, System.currentTimeMillis()))
                 _history.value = historyStore.history()
             } catch (e: PasscodeRequiredException) {
                 val msg = "该分享需要提取码，请在提取码框中填写后重试。"
                 _parseError.value = msg
                 _message.value = msg
+                SoundFx.error()
                 LogStore.w("Share", "解析需要提取码：$text")
             } catch (e: Exception) {
                 val msg = e.message ?: "解析失败"
                 _parseError.value = msg
                 _message.value = msg
+                SoundFx.error()
                 LogStore.e("Share", "解析失败：$text · $msg")
             } finally {
                 _parsing.value = false
@@ -418,6 +425,7 @@ class GeZiViewModel(app: Application) : AndroidViewModel(app) {
     // ============================================================
 
     fun setOwnKind(kind: PanKind) {
+        LogStore.i("Own", "切换网盘：${kind.name}")
         _ownKind.value = kind
         _ownPath.value = listOf("我的网盘" to "0")
         _ownSelected.value = emptySet()
@@ -443,11 +451,14 @@ class GeZiViewModel(app: Application) : AndroidViewModel(app) {
             _ownLoading.value = true
             try {
                 val provider = providerFor(kind)
-                _ownFiles.value = provider.listOwnDir(fid)
+                val list = provider.listOwnDir(fid)
+                _ownFiles.value = list
+                LogStore.i("Own", "${kind.name} 列出目录 $fid：${list.size} 项")
                 syncCredential(kind, provider)
                 _ownSelected.value = emptySet()
             } catch (e: Exception) {
                 _message.value = e.message ?: "读取网盘失败"
+                LogStore.e("Own", "${kind.name} 列目录 $fid 失败：${e.message}")
             } finally {
                 _ownLoading.value = false
             }
@@ -546,6 +557,87 @@ class GeZiViewModel(app: Application) : AndroidViewModel(app) {
         avatarUrl: String = "",
         accountId: String = ""
     ) {
+        val raw = credential.trim()
+        // 迅雷：网页登录抓到的完整记录（含 access_token + 设备号 + captcha）直接用。
+        // 中间不再「拿 refresh_token 再换一次」——那样会把刚签发的令牌轮换掉，
+        // 而且是拿别的设备号去换，服务端直接判设备不匹配（400）。
+        if (kind == PanKind.Xunlei && raw.startsWith(XunleiProtocol.RECORD_PREFIX)) {
+            val cred = XunleiAuth.parse(raw)
+            if (cred.access.isEmpty()) {
+                // 只有 refresh_token 的记录，退回换取流程
+                if (cred.hasRefresh) {
+                    viewModelScope.launch {
+                        val tokens = XunleiWebToken.exchange(cred.refresh, cred.deviceId)
+                        if (tokens == null) {
+                            _message.value = "迅雷令牌换取失败，请重新扫码/网页登录"
+                        } else {
+                            accountStore.save(
+                                Account(
+                                    kind,
+                                    XunleiAuth.build(
+                                        tokens.access, tokens.refresh,
+                                        tokens.sub.ifEmpty { cred.sub },
+                                        cred.deviceId, cred.captcha
+                                    ),
+                                    nickname, avatarUrl, tokens.sub.ifEmpty { accountId }
+                                )
+                            )
+                            _accounts.value = accountStore.all()
+                            validateAccount(kind)
+                            loadSpace(kind)
+                        }
+                    }
+                } else {
+                    _message.value = "迅雷凭证不完整，请重新登录"
+                }
+                return
+            }
+            // 设备号统一成 32 位 hex（接口只认这个格式）
+            val normalized = cred.copy(deviceId = XunleiProtocol.shortDeviceId(cred.deviceId)).toRecord()
+            accountStore.save(Account(kind, normalized, nickname, avatarUrl, cred.sub.ifEmpty { accountId }))
+            _accounts.value = accountStore.all()
+            _accountStatus.value = _accountStatus.value + (kind to "已保存，正在校验…")
+            LogStore.i(
+                "Account",
+                "保存迅雷记录（设备号 ${if (cred.deviceId.isEmpty()) "缺失" else "已带"}，续期令牌 ${if (cred.hasRefresh) "有" else "无"}）"
+            )
+            viewModelScope.launch {
+                validateAccount(kind)
+                loadSpace(kind)
+            }
+            return
+        }
+        // 迅雷：粘贴网页 refresh_token（a1. 开头）时，先按 Windows 版的网页 OAuth 流程换 access_token
+        if (kind == PanKind.Xunlei && XunleiWebToken.looksLikeWebRefresh(raw)) {
+            _accountStatus.value = _accountStatus.value + (kind to "正在用网页令牌换取访问令牌…")
+            LogStore.i("Account", "收到迅雷网页 refresh_token，开始换取访问令牌")
+            viewModelScope.launch {
+                val deviceId = settingsStore.xunleiDeviceId
+                val tokens = XunleiWebToken.exchange(raw, deviceId)
+                if (tokens == null) {
+                    _accountStatus.value = _accountStatus.value + (kind to "网页令牌换取失败")
+                    _message.value = "迅雷网页令牌换取失败：该令牌与浏览器设备号绑定，单独粘贴通常无效。" +
+                        "请用「扫码 / 网页登录」，App 会把设备号一起抓走。"
+                    LogStore.w("Account", "迅雷网页令牌换取失败")
+                } else {
+                    val record = XunleiWebToken.buildCredential(tokens, deviceId)
+                    accountStore.save(
+                        Account(
+                            kind,
+                            record,
+                            nickname,
+                            avatarUrl,
+                            tokens.sub.ifEmpty { accountId }
+                        )
+                    )
+                    _accounts.value = accountStore.all()
+                    LogStore.i("Account", "迅雷网页令牌换取成功，账号 ${tokens.sub}")
+                    validateAccount(kind)
+                    loadSpace(kind)
+                }
+            }
+            return
+        }
         accountStore.save(Account(kind, credential, nickname, avatarUrl, accountId))
         _accounts.value = accountStore.all()
         _accountStatus.value = _accountStatus.value + (kind to "已保存，正在校验…")
@@ -681,25 +773,6 @@ class GeZiViewModel(app: Application) : AndroidViewModel(app) {
         settingsStore.themeMode = mode
     }
 
-    fun setSpeedTier(tier: Int) {
-        val t = SpeedTier.normalize(tier)
-        _speedTier.value = t
-        settingsStore.speedTier = t
-        // 切档时把「单文件并发连接数」和「分片并发上限」一起改成该档位对应的实际值，
-        // 而不是只放宽允许范围（否则界面上调了档位、实际并发一动不动）
-        val ceiling = SpeedTier.ceiling(t)
-        PanKind.entries.forEach { pan ->
-            val target = minOf(SpeedTier.threadsFor(pan, t), ceiling)
-            settingsStore.setThreadsOf(pan.name, target)
-        }
-        _panThreads.value = PanKind.entries.map { it to settingsStore.threadsOf(it.name) }.toMap()
-        settingsStore.hddThreads = minOf(SpeedTier.threads(t), ceiling)
-        _hddThreads.value = settingsStore.hddThreads
-        val limit = SpeedTier.concurrentLimit(t)
-        if (settingsStore.concurrentTasks > limit) settingsStore.concurrentTasks = limit
-        _concurrentTasks.value = settingsStore.concurrentTasks
-    }
-
     fun setConcurrentTasks(value: Int) {
         _concurrentTasks.value = value
         settingsStore.concurrentTasks = value
@@ -708,6 +781,13 @@ class GeZiViewModel(app: Application) : AndroidViewModel(app) {
     fun setHddThreads(value: Int) {
         _hddThreads.value = value
         settingsStore.hddThreads = value
+    }
+
+    fun setUiSound(value: Boolean) {
+        _uiSound.value = value
+        settingsStore.uiSound = value
+        SoundFx.enabled = value
+        if (value) SoundFx.click()
     }
 
     fun setMaxTotalSpeed(kb: Long) {
@@ -887,7 +967,7 @@ class GeZiViewModel(app: Application) : AndroidViewModel(app) {
                 val headers = mutableMapOf<String, String>()
                 val resp = HttpClient.request(
                     "GET",
-                    "https://api.github.com/repos/GeZi-downloader/GeZi-downloader/releases/latest",
+                    "https://api.github.com/repos/by654/GeZi-Android/releases/latest",
                     headers, null, 15, 1
                 )
                 val obj = JsonUtil.obj(JsonUtil.parse(resp.body))
@@ -896,7 +976,7 @@ class GeZiViewModel(app: Application) : AndroidViewModel(app) {
                 val htmlUrl = JsonUtil.asString(JsonUtil.get(obj, "html_url")) ?: ""
                 if (tag.isEmpty()) {
                     _updateStatus.value = "无法获取版本信息"
-                } else if (compareVersion(tag, "2.4.5") > 0) {
+                } else if (compareVersion(tag, BuildConfig.VERSION_NAME) > 0) {
                     if (settingsStore.ignoredVersion == tag) {
                         _updateStatus.value = "发现新版本 $tag（已忽略）"
                     } else {
@@ -904,7 +984,7 @@ class GeZiViewModel(app: Application) : AndroidViewModel(app) {
                         _updateInfo.value = UpdateInfo(tag, notes.take(2000), htmlUrl)
                     }
                 } else {
-                    _updateStatus.value = "当前已是最新版本 v2.4.5"
+                    _updateStatus.value = "当前已是最新版本 v${BuildConfig.VERSION_NAME}"
                 }
             } catch (e: Exception) {
                 _updateStatus.value = "检查更新失败：${e.message}"
@@ -973,7 +1053,7 @@ class GeZiViewModel(app: Application) : AndroidViewModel(app) {
     fun downloadRefererFor(kind: PanKind): String = when (kind) {
         PanKind.Quark -> "https://pan.quark.cn/"
         PanKind.Uc -> "https://drive.uc.cn/"
-        PanKind.Aliyun -> "https://www.alipan.com/"
+        PanKind.Aliyun -> "https://www.aliyundrive.com/"
         PanKind.Xunlei -> "https://pan.xunlei.com/"
     }
 

@@ -1,11 +1,15 @@
 package com.gezi.downloader.ui.component
 
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -27,6 +31,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -36,6 +41,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.gezi.downloader.core.PanFileEntry
 import com.gezi.downloader.ui.theme.*
+import com.gezi.downloader.util.SoundFx
 
 // ============================================================
 // 文本
@@ -162,7 +168,7 @@ fun SettingsCardContainer(
     }
 }
 
-/** 设置行：[标签 132dp][内容]；说明文字放在内容下方。 */
+/** 设置行：宽屏用 [标签 132dp][内容]；窄屏改为上下两段，避免内容被挤成窄条溢出。 */
 @Composable
 fun SettingsRow(
     label: String,
@@ -170,17 +176,35 @@ fun SettingsRow(
     modifier: Modifier = Modifier,
     content: @Composable ColumnScope.() -> Unit
 ) {
-    Row(modifier = modifier.fillMaxWidth().padding(vertical = 6.dp)) {
-        Text(
-            label,
-            modifier = Modifier.width(132.dp).padding(top = 8.dp),
-            style = MaterialTheme.typography.bodyMedium,
-            color = geziColors.textPrimary
-        )
-        Column(Modifier.weight(1f)) {
-            content()
-            if (hint.isNotEmpty()) {
-                TertiaryText(hint, Modifier.padding(top = 6.dp))
+    BoxWithConstraints(modifier.fillMaxWidth().padding(vertical = 6.dp)) {
+        val compact = maxWidth < 520.dp
+        if (compact) {
+            Column(Modifier.fillMaxWidth()) {
+                Text(
+                    label,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = geziColors.textPrimary
+                )
+                Spacer(Modifier.height(8.dp))
+                content()
+                if (hint.isNotEmpty()) {
+                    TertiaryText(hint, Modifier.padding(top = 6.dp))
+                }
+            }
+        } else {
+            Row(Modifier.fillMaxWidth()) {
+                Text(
+                    label,
+                    modifier = Modifier.width(132.dp).padding(top = 8.dp),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = geziColors.textPrimary
+                )
+                Column(Modifier.weight(1f)) {
+                    content()
+                    if (hint.isNotEmpty()) {
+                        TertiaryText(hint, Modifier.padding(top = 6.dp))
+                    }
+                }
             }
         }
     }
@@ -225,7 +249,10 @@ fun Segmented(
                 Modifier
                     .clip(RoundedCornerShape(GeZiDimen.badgeRadius))
                     .background(bg)
-                    .clickable { onSelect(index) }
+                    .clickable {
+                        SoundFx.click()
+                        onSelect(index)
+                    }
                     .padding(horizontal = contentPadding, vertical = 6.dp),
                 contentAlignment = Alignment.Center
             ) {
@@ -243,6 +270,21 @@ fun Segmented(
 // 按钮
 // ============================================================
 
+/** 按下时轻微缩放 + 播放点击音：所有按钮共用。 */
+@Composable
+private fun Modifier.pressFeedback(interaction: MutableInteractionSource): Modifier {
+    val pressed by interaction.collectIsPressedAsState()
+    val scale by animateFloatAsState(
+        if (pressed) 0.955f else 1f,
+        animationSpec = tween(90),
+        label = "pressScale"
+    )
+    return this.graphicsLayer {
+        scaleX = scale
+        scaleY = scale
+    }
+}
+
 @Composable
 fun SolidButton(
     text: String,
@@ -253,12 +295,21 @@ fun SolidButton(
 ) {
     val bg = if (enabled) geziColors.solidBtnBg else geziColors.surfaceSunken
     val fg = if (enabled) geziColors.solidBtnFg else geziColors.textTertiary
+    val interaction = remember { MutableInteractionSource() }
     Row(
         modifier = modifier
+            .pressFeedback(interaction)
             .height(GeZiDimen.controlHeight)
             .clip(RoundedCornerShape(GeZiDimen.buttonRadius))
             .background(bg)
-            .clickable(enabled = enabled) { onClick() }
+            .clickable(
+                enabled = enabled,
+                interactionSource = interaction,
+                indication = LocalIndication.current
+            ) {
+                SoundFx.click()
+                onClick()
+            }
             .padding(horizontal = 20.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.Center
@@ -279,13 +330,22 @@ fun SecondaryButton(
     enabled: Boolean = true,
     icon: ImageVector? = null
 ) {
+    val interaction = remember { MutableInteractionSource() }
     Row(
         modifier = modifier
+            .pressFeedback(interaction)
             .height(GeZiDimen.controlHeight)
             .clip(RoundedCornerShape(GeZiDimen.buttonRadius))
             .background(geziColors.surface)
             .border(1.dp, geziColors.border, RoundedCornerShape(GeZiDimen.buttonRadius))
-            .clickable(enabled = enabled) { onClick() }
+            .clickable(
+                enabled = enabled,
+                interactionSource = interaction,
+                indication = LocalIndication.current
+            ) {
+                SoundFx.click()
+                onClick()
+            }
             .padding(horizontal = 14.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.Center
@@ -310,11 +370,20 @@ fun GhostButton(
     enabled: Boolean = true,
     tint: Color = geziColors.textSecondary
 ) {
+    val interaction = remember { MutableInteractionSource() }
     Box(
         modifier = modifier
+            .pressFeedback(interaction)
             .height(GeZiDimen.controlHeight)
             .clip(RoundedCornerShape(GeZiDimen.buttonRadius))
-            .clickable(enabled = enabled) { onClick() }
+            .clickable(
+                enabled = enabled,
+                interactionSource = interaction,
+                indication = LocalIndication.current
+            ) {
+                SoundFx.click()
+                onClick()
+            }
             .padding(horizontal = 12.dp),
         contentAlignment = Alignment.Center
     ) {
@@ -324,12 +393,20 @@ fun GhostButton(
 
 @Composable
 fun DangerButton(text: String, onClick: () -> Unit, modifier: Modifier = Modifier) {
+    val interaction = remember { MutableInteractionSource() }
     Box(
         modifier = modifier
+            .pressFeedback(interaction)
             .height(GeZiDimen.controlHeight)
             .clip(RoundedCornerShape(GeZiDimen.buttonRadius))
             .background(geziColors.dangerLight)
-            .clickable { onClick() }
+            .clickable(
+                interactionSource = interaction,
+                indication = LocalIndication.current
+            ) {
+                SoundFx.click()
+                onClick()
+            }
             .padding(horizontal = 14.dp),
         contentAlignment = Alignment.Center
     ) {
@@ -345,11 +422,19 @@ fun IconActionButton(
     tint: Color = geziColors.textTertiary,
     size: Dp = 38.dp
 ) {
+    val interaction = remember { MutableInteractionSource() }
     Box(
         Modifier
+            .pressFeedback(interaction)
             .size(size)
             .clip(RoundedCornerShape(GeZiDimen.buttonRadius))
-            .clickable { onClick() },
+            .clickable(
+                interactionSource = interaction,
+                indication = LocalIndication.current
+            ) {
+                SoundFx.click()
+                onClick()
+            },
         contentAlignment = Alignment.Center
     ) {
         Icon(icon, contentDescription, Modifier.size(18.dp), tint = tint)
@@ -405,7 +490,10 @@ fun GeZiCheckBox(
     Row(
         modifier = modifier
             .clip(RoundedCornerShape(GeZiDimen.buttonRadius))
-            .clickable { onCheckedChange(!checked) }
+            .clickable {
+                SoundFx.click()
+                onCheckedChange(!checked)
+            }
             .padding(vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
@@ -413,7 +501,12 @@ fun GeZiCheckBox(
             Modifier
                 .size(17.dp)
                 .clip(RoundedCornerShape(4.dp))
-                .background(if (checked) geziColors.textPrimary else Color.Transparent)
+                .background(
+                    animateColorAsState(
+                        if (checked) geziColors.textPrimary else Color.Transparent,
+                        animationSpec = tween(160), label = "checkBg"
+                    ).value
+                )
                 .border(1.dp, if (checked) geziColors.textPrimary else geziColors.borderStrong, RoundedCornerShape(4.dp)),
             contentAlignment = Alignment.Center
         ) {
@@ -621,13 +714,17 @@ fun FileRow(
 
 @Composable
 fun ThinProgress(progress: Float, modifier: Modifier = Modifier, color: Color = geziColors.primary) {
+    // 进度条与颜色都平滑过渡，避免任务刷新时一跳一跳
+    val target = progress.coerceIn(0f, 1f)
+    val animated by animateFloatAsState(target, animationSpec = tween(420), label = "progress")
+    val barColor by animateColorAsState(color, animationSpec = tween(320), label = "progressColor")
     Box(
         modifier.fillMaxWidth().height(4.dp).clip(RoundedCornerShape(2.dp))
             .background(geziColors.surfaceSunken)
     ) {
         Box(
-            Modifier.fillMaxHeight().fillMaxWidth(progress.coerceIn(0f, 1f))
-                .clip(RoundedCornerShape(2.dp)).background(color)
+            Modifier.fillMaxHeight().fillMaxWidth(animated)
+                .clip(RoundedCornerShape(2.dp)).background(barColor)
         )
     }
 }

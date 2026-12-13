@@ -96,13 +96,16 @@ object AliyunSignature {
     }
 
     private fun toBigEndian(value: BigInteger, length: Int): ByteArray {
-        val le = value.toByteArray()
-        var used = le.size
-        while (used > 0 && le[used - 1].toInt() == 0) used--
-        if (used > length) throw IllegalArgumentException("数值超出目标字节长度。")
-        val be = ByteArray(length)
-        for (i in 0 until used) be[length - 1 - i] = le[i]
-        return be
+        // BigInteger.toByteArray() 为大端序，最高位为 1 时会多出一个 0x00 符号字节，
+        // 需从头部剔除（而不是从尾部），再取低 length 字节。
+        val be = value.toByteArray()
+        var offset = 0
+        while (offset < be.size - 1 && be[offset].toInt() == 0) offset++
+        val count = be.size - offset
+        if (count > length) throw IllegalArgumentException("数值超出目标字节长度。")
+        val out = ByteArray(length)
+        System.arraycopy(be, offset, out, length - count, count)
+        return out
     }
 
     private fun toHex(value: BigInteger, bytes: Int): String {

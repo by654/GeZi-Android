@@ -26,11 +26,12 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.gezi.downloader.core.PanKind
-import com.gezi.downloader.store.SpeedTier
 import com.gezi.downloader.hasAllFilesAccess
 import com.gezi.downloader.openDownloadDir
 import com.gezi.downloader.requestAllFilesAccess
 import com.gezi.downloader.shareFile
+import com.gezi.downloader.store.MAX_CHUNK_THREADS
+import com.gezi.downloader.store.MAX_CONCURRENT_TASKS
 import com.gezi.downloader.ui.GeZiViewModel
 import com.gezi.downloader.ui.component.*
 import com.gezi.downloader.ui.theme.GeZiDimen
@@ -43,9 +44,9 @@ fun SettingsScreen(vm: GeZiViewModel) {
     val context = LocalContext.current
 
     val themeMode by vm.themeMode.collectAsState()
-    val speedTier by vm.speedTier.collectAsState()
     val concurrent by vm.concurrentTasks.collectAsState()
     val hddThreads by vm.hddThreads.collectAsState()
+    val uiSound by vm.uiSound.collectAsState()
     val maxSpeed by vm.maxTotalSpeed.collectAsState()
     val useProxy by vm.useSystemProxy.collectAsState()
     val linkPool by vm.linkPool.collectAsState()
@@ -78,8 +79,6 @@ fun SettingsScreen(vm: GeZiViewModel) {
 
             val left: @Composable ColumnScope.() -> Unit = {
                 NetworkCard(
-                    tier = speedTier,
-                    onTier = vm::setSpeedTier,
                     concurrent = concurrent,
                     onConcurrent = vm::setConcurrentTasks,
                     hddThreads = hddThreads,
@@ -108,7 +107,7 @@ fun SettingsScreen(vm: GeZiViewModel) {
                     onStrictVerify = vm::setStrictVerify
                 )
                 Spacer(Modifier.height(12.dp))
-                AppearanceCard(themeMode) { vm.setThemeMode(it) }
+                AppearanceCard(themeMode, uiSound, { vm.setThemeMode(it) }, { vm.setUiSound(it) })
                 Spacer(Modifier.height(12.dp))
                 BackgroundCard(
                     background = background,
@@ -147,7 +146,6 @@ fun SettingsScreen(vm: GeZiViewModel) {
         ThreadDialog(
             pan = pan,
             current = current,
-            ceiling = SpeedTier.ceiling(speedTier),
             onDismiss = { threadPan = null },
             onConfirm = {
                 vm.setPanThreads(pan, it)
@@ -211,8 +209,6 @@ fun SettingsScreen(vm: GeZiViewModel) {
 
 @Composable
 private fun NetworkCard(
-    tier: Int,
-    onTier: (Int) -> Unit,
     concurrent: Int,
     onConcurrent: (Int) -> Unit,
     hddThreads: Int,
@@ -225,28 +221,18 @@ private fun NetworkCard(
     onPickPan: (PanKind) -> Unit
 ) {
     val colors = geziColors
-    val ceiling = SpeedTier.ceiling(tier)
-    val taskLimit = SpeedTier.concurrentLimit(tier)
     var showHddDialog by remember { mutableStateOf(false) }
+    var showTaskDialog by remember { mutableStateOf(false) }
 
     SettingsCardContainer(
         title = "网络与下载",
         icon = Icons.Filled.Speed
     ) {
-        // ---- 速度档位（原版三档滑块：标准 / 输出 / 超载）----
-        SettingsRow(label = "速度档位", hint = SpeedTier.hint(tier)) {
-            Segmented(
-                options = listOf("标准", "输出", "超载"),
-                selectedIndex = SpeedTier.normalize(tier),
-                onSelect = onTier
-            )
-        }
-
         SectionHeader("连接")
 
         SettingsRow(
             label = "单文件并发连接数",
-            hint = "当前档位单文件最多 $ceiling 条。默认 128；CDN 按连接限速，加连接通常线性有效，过高更容易被风控。"
+            hint = "点击网盘名单独设置，直接填数字即可，不再有档位上限（1 – $MAX_CHUNK_THREADS）。CDN 按连接限速，加连接通常线性有效，过高更容易被风控。"
         ) {
             Row(
                 Modifier
@@ -270,7 +256,7 @@ private fun NetworkCard(
                         Column(horizontalAlignment = Alignment.CenterHorizontally) {
                             Text(panShortLabel(pan), fontSize = 12.sp, color = colors.textPrimary)
                             Text(
-                                "${SpeedTier.clamp(tier, panThreads[pan] ?: 32)}",
+                                "${panThreads[pan] ?: 32}",
                                 fontSize = 10.sp, color = colors.textTertiary
                             )
                         }
@@ -281,21 +267,16 @@ private fun NetworkCard(
 
         SettingsRow(
             label = "同时下载任务数",
-            hint = "上限随档位提高：标准 3 / 输出 5 / 超载 8。"
+            hint = "点右侧直接输入数字，不设档位上限（1 – $MAX_CONCURRENT_TASKS）。任务越多，单任务可用带宽与内存越紧张。"
         ) {
-            GeZiSelect(
-                value = concurrentLabel(concurrent),
-                options = (1..taskLimit).map { concurrentLabel(it) },
-                onSelect = { onConcurrent(it + 1) },
-                width = 260.dp
-            )
+            SecondaryButton("$concurrent  个", { showTaskDialog = true })
         }
 
         SectionHeader("磁盘")
 
         SettingsRow(
             label = "分片并发上限",
-            hint = "单文件最多同时分几段下载，点击右侧可直接输入数字（1 – $ceiling）。"
+            hint = "单文件最多同时分几段下载，点击右侧可直接输入数字（1 – $MAX_CHUNK_THREADS）。"
         ) {
             SecondaryButton("$hddThreads  段", { showHddDialog = true })
         }
@@ -319,10 +300,10 @@ private fun NetworkCard(
     if (showHddDialog) {
         NumberDialog(
             title = "分片并发上限",
-            hint = "范围 1 – $ceiling（由当前速度档位决定）。数值越高越吃带宽和内存。",
+            hint = "范围 1 – $MAX_CHUNK_THREADS。数值越高越吃带宽和内存。",
             current = hddThreads,
-            range = 1..ceiling,
-            presets = THREAD_PRESETS.filter { it <= ceiling },
+            range = 1..MAX_CHUNK_THREADS,
+            presets = THREAD_PRESETS,
             onDismiss = { showHddDialog = false },
             onConfirm = {
                 onHddThreads(it)
@@ -330,10 +311,27 @@ private fun NetworkCard(
             }
         )
     }
+
+    if (showTaskDialog) {
+        NumberDialog(
+            title = "同时下载任务数",
+            hint = "范围 1 – $MAX_CONCURRENT_TASKS。断点续传与暂停都不受影响。",
+            current = concurrent,
+            range = 1..MAX_CONCURRENT_TASKS,
+            presets = TASK_PRESETS,
+            onDismiss = { showTaskDialog = false },
+            onConfirm = {
+                onConcurrent(it)
+                showTaskDialog = false
+            }
+        )
+    }
 }
 
-/** 并发数快捷预设，按档位天花板过滤后显示。 */
-private val THREAD_PRESETS = listOf(32, 64, 128, 256, 512, 1024, 2048)
+/** 并发数快捷预设。 */
+private val THREAD_PRESETS = listOf(32, 64, 128, 256, 512, 1024, 2048, 4096)
+
+private val TASK_PRESETS = listOf(1, 2, 3, 5, 8, 16, 32)
 
 private val SPEED_OPTIONS = listOf(
     0L to "不限速（吃满宽带）",
@@ -344,13 +342,6 @@ private val SPEED_OPTIONS = listOf(
     20480L to "20 MB/s",
     51200L to "50 MB/s"
 )
-
-private fun concurrentLabel(v: Int) = when (v) {
-    1 -> "1  — 只跑一个最稳"
-    2 -> "2  — 两个并行"
-    3 -> "3  — 均衡"
-    else -> "$v  — 高档位并发"
-}
 
 private fun speedLabel(v: Long) =
     SPEED_OPTIONS.firstOrNull { it.first == v }?.second ?: "不限速（吃满宽带）"
@@ -514,7 +505,12 @@ private fun StorageCard(
 // ============================================================
 
 @Composable
-private fun AppearanceCard(themeMode: Int, onChange: (Int) -> Unit) {
+private fun AppearanceCard(
+    themeMode: Int,
+    uiSound: Boolean,
+    onChange: (Int) -> Unit,
+    onSoundChange: (Boolean) -> Unit
+) {
     val colors = geziColors
     SettingsCardContainer(title = "外观", icon = Icons.Filled.Star) {
         SettingsRow(
@@ -530,6 +526,10 @@ private fun AppearanceCard(themeMode: Int, onChange: (Int) -> Unit) {
                 selectedIndex = themeMode,
                 onSelect = onChange
             )
+        }
+
+        SettingsRow(label = "界面音效", hint = "按钮点击、解析完成、下载完成与失败时的提示音。") {
+            GeZiCheckBox(uiSound, onSoundChange, "开启界面音效")
         }
 
         SettingsRow(label = "配色预览") {
@@ -655,16 +655,15 @@ private fun BackgroundCard(
 private fun ThreadDialog(
     pan: PanKind,
     current: Int,
-    ceiling: Int,
     onDismiss: () -> Unit,
     onConfirm: (Int) -> Unit
 ) {
     NumberDialog(
         title = "${panLabel(pan)}连接数",
-        hint = "单文件分片并发数，可直接输入数字。当前档位上限 $ceiling。",
+        hint = "单文件分片并发数，可直接输入数字（1 – $MAX_CHUNK_THREADS），没有档位限制。",
         current = current,
-        range = 1..ceiling,
-        presets = THREAD_PRESETS.filter { it <= ceiling },
+        range = 1..MAX_CHUNK_THREADS,
+        presets = THREAD_PRESETS,
         onDismiss = onDismiss,
         onConfirm = onConfirm
     )

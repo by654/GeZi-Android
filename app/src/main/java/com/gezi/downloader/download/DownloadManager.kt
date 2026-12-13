@@ -4,9 +4,9 @@ import android.content.Context
 import com.gezi.downloader.AppContext
 import com.gezi.downloader.core.PanKind
 import com.gezi.downloader.pan.PanProviderRegistry
-import com.gezi.downloader.store.SpeedTier
 import com.gezi.downloader.util.LogStore
 import com.gezi.downloader.util.PublicSaver
+import com.gezi.downloader.util.SoundFx
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -401,8 +401,7 @@ class DownloadManager(private val context: Context) {
         monitorScope.launch {
             while (true) {
                 try {
-                    val limit = settings.concurrentTasks
-                        .coerceIn(1, SpeedTier.concurrentLimit(settings.speedTier))
+                    val limit = settings.concurrentTasks.coerceAtLeast(1)
                     val running = runners.count { it.state == DownloadState.Running }
                     if (running < limit) {
                         runners.firstOrNull { it.state == DownloadState.Pending }?.start()
@@ -442,17 +441,13 @@ class DownloadManager(private val context: Context) {
     }
 
     /**
-     * 每个任务的并发分片数：速度档位天花板 → 网盘线程数 → 分片并发上限，
-     * 再按「当前在跑的任务数」分摊同一档位的连接预算（避免 8 个任务各自开满被打成风控）。
+     * 每个任务的并发分片数：网盘线程数与分片并发上限取小，再按可用堆给一道兜底。
+     * 不再有速度档位天花板，用户填多少就用多少。
      */
     private fun threadsFor(task: DownloadTask): Int {
-        val tier = settings.speedTier
-        val cap = SpeedTier.ceiling(tier)
-        val running = runners.count { it.state == DownloadState.Running }.coerceAtLeast(1)
-        val share = (cap / running).coerceAtLeast(16)
-        // 每条 worker 约 64KB 读缓冲，按可用堆给一道兜底，防止超载档在小内存机上 OOM
+        // 每条 worker 约 64KB 读缓冲，按可用堆给一道兜底，防止极端并发把手机打爆
         val memCap = (Runtime.getRuntime().maxMemory() / (256 * 1024)).toInt().coerceAtLeast(32)
-        val want = minOf(settings.threadsOf(task.panKind.name), settings.hddThreads, cap, share, memCap)
+        val want = minOf(settings.threadsOf(task.panKind.name), settings.hddThreads, memCap)
         return want.coerceIn(1, 4096)
     }
 
@@ -626,6 +621,9 @@ class DownloadManager(private val context: Context) {
                 runningFlag.set(false)
                 if (state == DownloadState.Completed) {
                     LogStore.i("Download", "任务完成：${spec.name} ${downloaded / 1024}KB → $targetPath")
+                    SoundFx.success()
+                } else if (state == DownloadState.Failed) {
+                    SoundFx.error()
                 }
                 publish(force = true)
             }

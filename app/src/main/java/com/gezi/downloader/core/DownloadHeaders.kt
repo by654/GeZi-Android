@@ -14,7 +14,7 @@ object DownloadHeaders {
     fun refererFor(kind: PanKind): String = when (kind) {
         PanKind.Quark -> "https://pan.quark.cn/"
         PanKind.Uc -> "https://drive.uc.cn/"
-        PanKind.Aliyun -> "https://www.alipan.com/"
+        PanKind.Aliyun -> "https://www.aliyundrive.com/"
         PanKind.Xunlei -> "https://pan.xunlei.com/"
     }
 

@@ -28,6 +28,15 @@ object XunleiConstants {
     const val APP_VERSION = "8.31.0.9726"
     const val APP_PACKAGE_NAME = "com.xunlei.downloadprovider"
     const val DEVICE_SIGN_SALT = "4034a062aaa22f906fca4fefe9fb3a3021"
+
+    /** 网页版 OAuth 客户端（与 [CLIENT_ID] 同值），网页 refresh_token 必须用它刷新。 */
+    const val WEB_CLIENT_ID = "Xqp0kJBXWhwaTpB6"
+
+    /** 刷新网页令牌必须用桌面 UA + 配套 client hints，否则服务端按移动端拒绝。 */
+    const val DESKTOP_UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 " +
+        "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+    const val DESKTOP_SEC_CH_UA =
+        "\"Google Chrome\";v=\"131\", \"Chromium\";v=\"131\", \"Not_A Brand\";v=\"24\""
     const val APP_UA = "ANDROID-com.xunlei.downloadprovider/8.31.0.9726 netWorkType/5G appid/40 " +
         "deviceName/Xiaomi_M2004j7ac deviceModel/M2004J7AC OSVersion/12 " +
         "protocolVersion/301 platformVersion/10 sdkVersion/512000 Oauth2Client/0.9 (JAVA 0)"

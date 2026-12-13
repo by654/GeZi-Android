@@ -20,4 +20,9 @@ ua.xml
 ub.xml
 
 # 本地产物目录（只存在于本机，不上传）
-产物/
+output/
+
+# 本机调试产物与内部交接笔记
+.screenshots/
+.workbuddy/
+交接文档.md

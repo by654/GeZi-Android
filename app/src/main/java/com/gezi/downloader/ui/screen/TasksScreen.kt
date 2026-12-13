@@ -83,15 +83,18 @@ fun TasksScreen(vm: GeZiViewModel) {
         } else {
             LazyColumn(Modifier.weight(1f).fillMaxWidth()) {
                 items(visible, key = { it.task.id }) { info ->
-                    TaskCard(
-                        info = info,
-                        onPause = { vm.pauseDownload(info.task.id) },
-                        onResume = { vm.resumeDownload(info.task.id) },
-                        onRetry = { vm.resumeDownload(info.task.id) },
-                        onCancel = { vm.cancelDownload(info.task.id) },
-                        onRemove = { vm.removeDownload(info.task.id) },
-                        onOpen = { openLocalFile(context, info.filePath) }
-                    )
+                    // 任务增删与排序变化时平滑移动/淡入淡出
+                    Box(Modifier.animateItem()) {
+                        TaskCard(
+                            info = info,
+                            onPause = { vm.pauseDownload(info.task.id) },
+                            onResume = { vm.resumeDownload(info.task.id) },
+                            onRetry = { vm.resumeDownload(info.task.id) },
+                            onCancel = { vm.cancelDownload(info.task.id) },
+                            onRemove = { vm.removeDownload(info.task.id) },
+                            onOpen = { openLocalFile(context, info.filePath) }
+                        )
+                    }
                 }
             }
         }

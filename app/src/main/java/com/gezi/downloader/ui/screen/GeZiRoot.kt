@@ -1,7 +1,13 @@
 package com.gezi.downloader.ui.screen
 
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -27,6 +33,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.gezi.downloader.core.PanKind
 import com.gezi.downloader.download.DownloadState
 import com.gezi.downloader.ui.GeZiViewModel
 import com.gezi.downloader.ui.component.*
@@ -142,12 +149,22 @@ fun GeZiRoot(vm: GeZiViewModel, initialPage: String? = null) {
 
 @Composable
 private fun PageContent(vm: GeZiViewModel, page: NavPage) {
-    when (page) {
-        NavPage.Download -> DownloadScreen(vm)
-        NavPage.Tasks -> TasksScreen(vm)
-        NavPage.Settings -> SettingsScreen(vm)
-        NavPage.Login -> LoginScreen(vm)
-        NavPage.About -> AboutScreen(vm)
+    // 页面切换：淡入 + 轻微横向位移，避免整页瞬切
+    AnimatedContent(
+        targetState = page,
+        transitionSpec = {
+            (fadeIn(tween(220)) + slideInHorizontally(tween(240)) { it / 18 })
+                .togetherWith(fadeOut(tween(140)) + slideOutHorizontally(tween(200)) { -it / 24 })
+        },
+        label = "page"
+    ) { current ->
+        when (current) {
+            NavPage.Download -> DownloadScreen(vm)
+            NavPage.Tasks -> TasksScreen(vm)
+            NavPage.Settings -> SettingsScreen(vm)
+            NavPage.Login -> LoginScreen(vm)
+            NavPage.About -> AboutScreen(vm)
+        }
     }
 }
 
@@ -158,8 +175,13 @@ private fun Sidebar(vm: GeZiViewModel, current: NavPage, onSelect: (NavPage) -> 
     val space by vm.space.collectAsState()
     val tasks by vm.downloads.collectAsState()
 
+    // 同一网盘可能有多个账号档案，侧栏只显示每个网盘当前使用的那一个。
+    val shownAccounts = remember(accounts) {
+        PanKind.entries.mapNotNull { k -> accounts.firstOrNull { it.kind == k } }
+    }
+
     LaunchedEffect(accounts) {
-        accounts.forEach { vm.loadSpace(it.kind) }
+        shownAccounts.forEach { vm.loadSpace(it.kind) }
     }
 
     Column(
@@ -187,7 +209,7 @@ private fun Sidebar(vm: GeZiViewModel, current: NavPage, onSelect: (NavPage) -> 
                         "鸽子下载", fontSize = 14.sp, fontWeight = FontWeight.SemiBold,
                         color = colors.textPrimary
                     )
-                    TertiaryText("v2.4.5", Modifier.padding(top = 1.dp))
+                    TertiaryText("v${com.gezi.downloader.BuildConfig.VERSION_NAME}", Modifier.padding(top = 1.dp))
                 }
             }
         }
@@ -208,30 +230,19 @@ private fun Sidebar(vm: GeZiViewModel, current: NavPage, onSelect: (NavPage) -> 
 
         Spacer(Modifier.weight(1f))
 
-        // 左下角账号卡
-        val activeAccount = accounts.firstOrNull()
-        if (activeAccount != null) {
-            val info = space[activeAccount.kind]
-            Column(Modifier.padding(bottom = 18.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Avatar(activeAccount.nickname.ifEmpty { activeAccount.kind.name }, 28.dp)
-                    Spacer(Modifier.width(9.dp))
-                    Column(Modifier.weight(1f)) {
-                        Text(
-                            activeAccount.nickname.ifEmpty { "已登录" },
-                            fontSize = 12.5.sp, color = colors.textPrimary,
-                            maxLines = 1
-                        )
-                        TertiaryText(panLabel(activeAccount.kind), Modifier.padding(top = 1.dp))
-                    }
-                }
-                if (info != null && info.total > 0) {
-                    Spacer(Modifier.height(9.dp))
-                    CapacityBar(info.used, info.total)
-                    Spacer(Modifier.height(5.dp))
-                    MonoText(
-                        "${formatSize(info.used)} / ${formatSize(info.total)}",
-                        size = 10
+        // 左下角账号区：四个网盘各占一行，登录了几个就显示几个
+        if (shownAccounts.isNotEmpty()) {
+            Column(
+                Modifier.padding(bottom = 16.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                shownAccounts.take(4).forEach { account ->
+                    SidebarAccountRow(
+                        name = account.nickname.ifEmpty { "已登录" },
+                        pan = panLabel(account.kind),
+                        used = space[account.kind]?.used ?: 0L,
+                        total = space[account.kind]?.total ?: 0L,
+                        avatarSeed = account.nickname.ifEmpty { account.kind.name }
                     )
                 }
             }
@@ -246,6 +257,38 @@ private fun Sidebar(vm: GeZiViewModel, current: NavPage, onSelect: (NavPage) -> 
                     }
                 }
             }
+        }
+    }
+}
+
+/** 侧边栏单个已登录网盘：头像 + 昵称 + 网盘名 + 容量条（窄屏也不挤）。 */
+@Composable
+private fun SidebarAccountRow(
+    name: String,
+    pan: String,
+    used: Long,
+    total: Long,
+    avatarSeed: String
+) {
+    val colors = geziColors
+    Column {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Avatar(avatarSeed, 24.dp)
+            Spacer(Modifier.width(9.dp))
+            Column(Modifier.weight(1f)) {
+                Text(
+                    name,
+                    fontSize = 12.sp, color = colors.textPrimary,
+                    maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
+                )
+                TertiaryText(pan, Modifier.padding(top = 1.dp), maxLines = 1)
+            }
+        }
+        if (total > 0) {
+            Spacer(Modifier.height(7.dp))
+            CapacityBar(used, total)
+            Spacer(Modifier.height(4.dp))
+            MonoText("${formatSize(used)} / ${formatSize(total)}", size = 9)
         }
     }
 }
@@ -272,7 +315,10 @@ fun NavItemRow(
             .heightIn(min = 40.dp)
             .clip(RoundedCornerShape(GeZiDimen.navRadius))
             .background(bg)
-            .clickable { onClick() },
+            .clickable {
+                com.gezi.downloader.util.SoundFx.click()
+                onClick()
+            },
         verticalAlignment = Alignment.CenterVertically
     ) {
         // 选中指示竖条

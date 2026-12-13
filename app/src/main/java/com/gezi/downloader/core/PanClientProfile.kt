@@ -64,7 +64,9 @@ object PanClientProfile {
             ),
             PanKind.Aliyun to Profile(
                 PanKind.Aliyun, aliUa, aliUa,
-                "https://www.alipan.com/", "https://www.alipan.com",
+                // 直链的 OSS V4 签名覆盖 Referer（x-oss-additional-headers=referer），
+                // 必须和取链接口用的 Referer 完全一致，否则下载 403 SignatureDoesNotMatch。
+                "https://www.aliyundrive.com/", "https://www.aliyundrive.com",
                 emptyMap(), common(null), emptySet(), false
             ),
             PanKind.Xunlei to Profile(

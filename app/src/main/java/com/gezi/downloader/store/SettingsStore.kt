@@ -1,7 +1,6 @@
 package com.gezi.downloader.store
 
 import android.content.Context
-import com.gezi.downloader.core.PanKind
 
 /** 设置页「全局限速」的合法档位（KB/s），0 = 不限速。 */
 private val VALID_SPEED_LIMITS = setOf(0L, 1024L, 2048L, 5120L, 10240L, 20480L, 51200L)
@@ -23,29 +22,34 @@ class SettingsStore(context: Context) {
         get() = prefs.getBoolean("follow_system_theme", true)
         set(v) = prefs.edit().putBoolean("follow_system_theme", v).apply()
 
-    /**
-     * 速度档位：0 标准(≤512) / 1 输出(≤1024) / 2 超载(≤2048)，语义是**连接数天花板**。
-     * 档位越高，单文件并发上限与同时下载任务数上限一起抬高（见 [SpeedTier]）。
-     */
-    var speedTier: Int
-        get() = SpeedTier.normalize(prefs.getInt("speed_tier", 0))
-        set(v) = prefs.edit().putInt("speed_tier", SpeedTier.normalize(v)).apply()
-
-    /** 同时下载任务数，上限随速度档位提高（标准 3 / 输出 5 / 超载 8）。 */
+    /** 同时下载任务数：不再按档位夹取，用户填多少跑多少（仅留一个防手滑的硬边界）。 */
     var concurrentTasks: Int
-        get() = prefs.getInt("concurrent_tasks", 2)
-            .coerceIn(1, SpeedTier.concurrentLimit(speedTier))
+        get() = prefs.getInt("concurrent_tasks", 2).coerceIn(1, MAX_CONCURRENT_TASKS)
         set(v) = prefs.edit()
-            .putInt("concurrent_tasks", v.coerceIn(1, SpeedTier.concurrentLimit(speedTier)))
+            .putInt("concurrent_tasks", v.coerceIn(1, MAX_CONCURRENT_TASKS))
             .apply()
 
-    /** 单文件分片并发上限（Android 上取代原版的「机械盘连接上限」），可手输任意值，按档位夹取。 */
+    /** 单文件分片并发上限（取代原版的「机械盘连接上限」），无档位天花板。 */
     var hddThreads: Int
-        get() = prefs.getInt("hdd_threads", 128)
-            .coerceIn(1, SpeedTier.ceiling(speedTier))
+        get() = prefs.getInt("hdd_threads", 128).coerceIn(1, MAX_CHUNK_THREADS)
         set(v) = prefs.edit()
-            .putInt("hdd_threads", v.coerceIn(1, SpeedTier.ceiling(speedTier)))
+            .putInt("hdd_threads", v.coerceIn(1, MAX_CHUNK_THREADS))
             .apply()
+
+    /** 界面音效（按钮点击、任务完成/失败提示音）。 */
+    var uiSound: Boolean
+        get() = prefs.getBoolean("ui_sound", true)
+        set(v) = prefs.edit().putBoolean("ui_sound", v).apply()
+
+    /** 迅雷登录用的设备标识（32 位 hex），持久化复用，避免每次登录都被当成新设备。 */
+    val xunleiDeviceId: String
+        get() {
+            val saved = prefs.getString("xunlei_device_id", "") ?: ""
+            if (saved.length == 32) return saved
+            val fresh = com.gezi.downloader.pan.XunleiProtocol.newIdentifier()
+            prefs.edit().putString("xunlei_device_id", fresh).apply()
+            return fresh
+        }
 
     /** 全局总速上限（KB/s），0 表示不限速。 */
     var globalSpeedLimitKB: Long
@@ -147,78 +151,19 @@ class SettingsStore(context: Context) {
     }
 
     fun setThreadsOf(kindName: String, value: Int) {
+        val v = value.coerceIn(1, MAX_CHUNK_THREADS)
         when (kindName) {
-            "Quark" -> quarkThreads = value
-            "Uc" -> ucThreads = value
-            "Aliyun" -> aliyunThreads = value
-            "Xunlei" -> xunleiThreads = value
+            "Quark" -> quarkThreads = v
+            "Uc" -> ucThreads = v
+            "Aliyun" -> aliyunThreads = v
+            "Xunlei" -> xunleiThreads = v
         }
     }
 }
 
-/**
- * 速度档位对应的连接数天花板（移植自原版 SpeedTier）。
- *
- * 语义是**天花板**而不是预设值：档位只在用户自己设的并发数上再夹一道，
- * 同时抬高「单文件并发上限」和「同时下载任务数上限」。
- */
-object SpeedTier {
-    const val STANDARD = 0
-    const val BOOST = 1
-    const val OVERLOAD = 2
+/** 同时下载任务数的手滑边界。 */
+const val MAX_CONCURRENT_TASKS = 64
 
-    fun normalize(tier: Int): Int = tier.coerceIn(STANDARD, OVERLOAD)
+/** 单文件并发连接数 / 分片数的手滑边界。 */
+const val MAX_CHUNK_THREADS = 4096
 
-    /** 单文件连接数天花板：标准 512 / 输出 1024 / 超载 2048。 */
-    fun ceiling(tier: Int): Int = when (normalize(tier)) {
-        BOOST -> 1024
-        OVERLOAD -> 2048
-        else -> 512
-    }
-
-    /** 同时下载任务数上限：标准 3 / 输出 5 / 超载 8。 */
-    fun concurrentLimit(tier: Int): Int = when (normalize(tier)) {
-        BOOST -> 5
-        OVERLOAD -> 8
-        else -> 3
-    }
-
-    fun clamp(tier: Int, threads: Int): Int = threads.coerceAtMost(ceiling(tier))
-
-    /**
-     * 切换档位时，同步套用到「单文件并发连接数」和「分片并发上限」的实际值。
-     * 标准 128 / 输出 512 / 超载 1024 —— 档位天花板分别是 512 / 1024 / 2048，
-     * 留出一截余量给用户手动微调。
-     */
-    fun threads(tier: Int): Int = when (normalize(tier)) {
-        BOOST -> 512
-        OVERLOAD -> 1024
-        else -> 128
-    }
-
-    /** 某网盘在档位套用值上的额外收敛（迅雷并发一超就 503，不跟着拉到上千）。 */
-    fun threadsFor(kind: PanKind, tier: Int): Int {
-        val v = threads(tier)
-        return when (kind) {
-            PanKind.Xunlei -> minOf(v, 64)
-            PanKind.Aliyun -> minOf(v, 256)
-            else -> v
-        }
-    }
-
-    fun label(tier: Int): String = when (normalize(tier)) {
-        BOOST -> "输出"
-        OVERLOAD -> "超载"
-        else -> "标准"
-    }
-
-    /** 档位说明（带具体上限与切档后的实际值，用户不用翻文档）。 */
-    fun hint(tier: Int): String = when (normalize(tier)) {
-        BOOST ->
-            "输出：单文件并发 512、同时最多 5 个任务（单文件最高可手动调到 1024 条连接）。"
-        OVERLOAD ->
-            "超载：单文件并发 1024、同时最多 8 个任务（单文件最高可手动调到 2048 条连接）。极限压榨带宽，对手机内存和网盘风控压力最大。"
-        else ->
-            "标准：单文件并发 128、同时最多 3 个任务（单文件最高可手动调到 512 条连接）。最稳，也最不容易触发网盘限流。"
-    }
-}

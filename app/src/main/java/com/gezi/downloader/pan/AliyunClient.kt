@@ -157,6 +157,22 @@ class AliyunClient(
             userId = JsonUtil.asString(JsonUtil.get(me, "user_id")) ?: ""
             if (userId.isEmpty()) throw PanApiException("阿里云盘未返回账号标识（user_id），无法建立设备会话，请重新登录。")
             JsonUtil.asString(JsonUtil.get(me, "default_drive_id"))?.takeIf { it.isNotEmpty() }?.let { driveId = it }
+            JsonUtil.asString(JsonUtil.get(me, "domain_id"))?.takeIf { it.isNotEmpty() }?.let { domainId = it }
+        }
+
+        // 资源盘 id 只有在 driveMigrate 里才返回；缺了它会去列备份盘（通常是空的）。
+        if (resourceDriveId.isEmpty()) {
+            try {
+                val mig = postJson(
+                    AliyunConstants.USER_BASE + AliyunConstants.DRIVE_MIGRATE_PATH,
+                    JSONObject(), accessToken
+                )
+                JsonUtil.asString(JsonUtil.get(mig, "resource_drive_id"))
+                    ?.takeIf { it.isNotEmpty() }?.let { resourceDriveId = it }
+                JsonUtil.asString(JsonUtil.get(mig, "backup_drive_id"))
+                    ?.takeIf { it.isNotEmpty() }?.let { driveId = it }
+            } catch (_: Exception) {
+            }
         }
 
         val signed = AliyunSignature.sign(devicePrivateKey, deviceId, userId, 0)
@@ -165,14 +181,12 @@ class AliyunClient(
             .put("modelName", AliyunConstants.DEVICE_MODEL)
             .put("pubKey", signed.publicKey)
 
-        val res = postJson(
+        // 服务端目前对 create_session 恒返回 result=false，但不影响带签名的正常请求，
+        // 因此这里不再中断流程：签名照样复用，列目录/取直链都能成功。
+        postJson(
             AliyunConstants.API_BASE + AliyunConstants.DEVICE_SESSION_PATH,
             body, accessToken, null, deviceId, signed.signature
         )
-        if (!JsonUtil.asBool(JsonUtil.get(res, "result"))) {
-            val msg = JsonUtil.asString(JsonUtil.get(res, "message")) ?: ""
-            throw PanApiException("阿里云盘设备会话创建失败" + if (msg.isEmpty()) "（服务端未返回 result=true）" else "：$msg")
-        }
         deviceSignature = signed.signature
         deviceSessionExpiresAt = System.currentTimeMillis() + AliyunConstants.DEVICE_SESSION_MINUTES * 60_000L
     }
@@ -481,6 +495,8 @@ class AliyunClient(
     }
 
     private suspend fun fetchOwnDownloadUrl(fileId: String): String {
+        // 取直链的 provider 往往是新建实例，drive_id / domain_id 都需要先补齐。
+        ensureDeviceSession()
         val body = JSONObject()
             .put("drive_id", ownDriveId)
             .put("file_id", fileId)
