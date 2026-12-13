@@ -1294,7 +1294,16 @@ class GeZiViewModel(app: Application) : AndroidViewModel(app) {
                             _updateStatus.value = "发现新版本 $tag（已忽略）"
                         } else {
                             _updateStatus.value = "发现新版本 $tag"
-                            _updateInfo.value = UpdateInfo(tag, notes.take(2000), htmlUrl)
+                            val apk = pickForceApk(obj)
+                            _updateInfo.value = UpdateInfo(
+                                version = tag,
+                                notes = notes.take(2000),
+                                url = htmlUrl,
+                                apkUrl = apk?.url.orEmpty(),
+                                apkName = apk?.name.orEmpty(),
+                                apkSize = apk?.size ?: 0L,
+                                sha256 = apk?.sha256.orEmpty()
+                            )
                         }
                     } else {
                         _updateStatus.value = "当前已是最新版本 v${BuildConfig.VERSION_NAME}"
@@ -1459,6 +1468,54 @@ class GeZiViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    /**
+     * 普通「检查更新」在软件内直接下载 APK（走 GitHub 加速 + 换链 + 断点续传 + SHA-256）。
+     * 没有附带 APK 时退回打开 Release 页，由 UI 判断。
+     */
+    fun downloadUpdate(info: UpdateInfo) {
+        if (info.apkUrl.isEmpty()) {
+            _updateStatus.value = "这个 Release 没有附带 APK，请在浏览器打开"
+            return
+        }
+        // 已经把同一个更新包放进队列就不再重复添加
+        if (downloads.value.any {
+                it.task.fid == info.apkUrl && it.progress.state in setOf(
+                    DownloadState.Pending, DownloadState.Running, DownloadState.Paused
+                )
+            }
+        ) {
+            _updateStatus.value = "更新包已在下载队列，请到任务页查看"
+            return
+        }
+        viewModelScope.launch {
+            _updateStatus.value = "正在准备下载节点…"
+            try {
+                val candidates = GitHubCenter.candidates(info.apkUrl, settingsStore.githubAccel)
+                val id = UUID.randomUUID().toString()
+                downloadManager.enqueue(
+                    DownloadTask(
+                        id = id,
+                        name = info.apkName.ifEmpty { "GeZi-Update-${info.version}.apk" },
+                        url = candidates.firstOrNull() ?: info.apkUrl,
+                        referer = "https://github.com/",
+                        size = info.apkSize,
+                        panKind = PanKind.GitHub,
+                        fid = info.apkUrl,
+                        sha256 = info.sha256,
+                        headers = downloadHeadersFor(PanKind.GitHub),
+                        urls = candidates.drop(1),
+                        headerRefresher = { downloadHeadersFor(PanKind.GitHub) },
+                        refresher = { GitHubCenter.refreshUrl(info.apkUrl) },
+                        forceVerify = info.sha256.isNotEmpty()
+                    )
+                )
+                _updateStatus.value = "更新包已加入下载队列，请到任务页安装"
+            } catch (e: Exception) {
+                _updateStatus.value = "准备下载失败：${e.message ?: "网络不可达"}"
+            }
+        }
+    }
+
     fun ignoreUpdate(version: String) {
         settingsStore.ignoredVersion = version
         _updateInfo.value = null
@@ -1552,11 +1609,15 @@ class GeZiViewModel(app: Application) : AndroidViewModel(app) {
     }
 }
 
-/** 可用的新版本信息。 */
+/** 可用的新版本信息。apkUrl 非空时可在软件内直接下载安装。 */
 data class UpdateInfo(
     val version: String,
     val notes: String,
-    val url: String
+    val url: String,
+    val apkUrl: String = "",
+    val apkName: String = "",
+    val apkSize: Long = 0L,
+    val sha256: String = ""
 )
 
 /** Release Markdown 里的强制更新协议：<!-- GEZI_FORCE_UPDATE: min=x.y.z --> */

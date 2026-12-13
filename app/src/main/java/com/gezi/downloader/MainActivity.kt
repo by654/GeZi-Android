@@ -116,6 +116,27 @@ private fun looksLikeShare(text: String): Boolean =
         text.contains("pan.xunlei.com") || text.startsWith("夸克网盘") ||
         text.contains("pan.quark")
 
+/** 弹出系统「打开方式」列表，让用户自己选播放器/阅读器，而不是固定用猜出来的 MIME 直接打开。 */
+fun openLocalFileWithChooser(context: Context, path: String) {
+    if (path.isEmpty()) return
+    val file = File(path)
+    if (!file.exists()) return
+    try {
+        val uri = androidx.core.content.FileProvider.getUriForFile(
+            context, "${context.packageName}.fileprovider", file
+        )
+        val intent = Intent(Intent.ACTION_VIEW).apply {
+            setDataAndType(uri, guessMime(file.name))
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        context.startActivity(
+            Intent.createChooser(intent, "选择打开方式")
+                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        )
+    } catch (_: Exception) {
+    }
+}
+
 /** 用系统播放器打开已下载文件（边下边播）。 */
 fun openLocalFile(context: Context, path: String) {
     if (path.isEmpty()) return

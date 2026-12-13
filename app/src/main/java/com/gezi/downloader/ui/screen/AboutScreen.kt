@@ -217,7 +217,13 @@ fun AboutScreen(vm: GeZiViewModel) {
                 Spacer(Modifier.width(6.dp))
                 GhostButton("稍后", { vm.dismissUpdate() })
                 Spacer(Modifier.width(6.dp))
-                SolidButton("前往下载", { com.gezi.downloader.openUrl(context, info.url) })
+                if (info.apkUrl.isNotEmpty()) {
+                    GhostButton("浏览器打开", { com.gezi.downloader.openUrl(context, info.url) })
+                    Spacer(Modifier.width(6.dp))
+                    SolidButton("软件内下载", { vm.downloadUpdate(info) })
+                } else {
+                    SolidButton("前往下载", { com.gezi.downloader.openUrl(context, info.url) })
+                }
             }
         }
     }

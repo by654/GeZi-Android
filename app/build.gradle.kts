@@ -13,8 +13,8 @@ android {
         applicationId = "com.gezi.downloader"
         minSdk = 24
         targetSdk = 35
-        versionCode = 8
-        versionName = "2.4.5.4"
+        versionCode = 9
+        versionName = "2.4.5.5"
     }
 
     buildTypes {

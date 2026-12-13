@@ -13,9 +13,12 @@ import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.DownloadDone
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -44,7 +47,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.gezi.downloader.download.DownloadState
 import com.gezi.downloader.download.TaskInfo
-import com.gezi.downloader.openLocalFile
+import com.gezi.downloader.openLocalFileWithChooser
+import com.gezi.downloader.shareFile
 import com.gezi.downloader.ui.GeZiViewModel
 import com.gezi.downloader.ui.component.*
 import com.gezi.downloader.ui.theme.GeZiDimen
@@ -128,7 +132,8 @@ fun TasksScreen(vm: GeZiViewModel) {
                             onRetry = { vm.resumeDownload(info.task.id) },
                             onCancel = { vm.cancelDownload(info.task.id) },
                             onRemove = { vm.removeDownload(info.task.id) },
-                            onOpen = { openLocalFile(context, info.filePath) },
+                            onOpen = { openLocalFileWithChooser(context, info.filePath) },
+                            onShare = { shareFile(context, info.filePath) },
                             onCopyLink = {
                                 clipboard.setText(AnnotatedString(info.task.url))
                                 android.widget.Toast
@@ -154,9 +159,11 @@ private fun TaskCard(
     onCancel: () -> Unit,
     onRemove: () -> Unit,
     onOpen: () -> Unit,
+    onShare: () -> Unit,
     onCopyLink: () -> Unit
 ) {
     val colors = geziColors
+    var showFileMenu by remember { mutableStateOf(false) }
     val p = info.progress
     val state = p.state
     val st = info.stats
@@ -209,8 +216,36 @@ private fun TaskCard(
                     IconActionButton(Icons.Filled.PlayArrow, onResume, contentDescription = "继续")
                 DownloadState.Failed, DownloadState.Canceled ->
                     IconActionButton(Icons.Filled.Refresh, onRetry, contentDescription = "重试")
-                DownloadState.Completed ->
-                    IconActionButton(Icons.Filled.PlayArrow, onOpen, contentDescription = "播放")
+                DownloadState.Completed -> {
+                    // 原来是一个三角形播放键，固定用猜测的 MIME 直接打开；
+                    // 现在换成更多按钮，让用户自己选「打开方式」或「分享方式」。
+                    Box {
+                        IconActionButton(
+                            Icons.Filled.MoreVert,
+                            { showFileMenu = true },
+                            contentDescription = "打开文件"
+                        )
+                        DropdownMenu(
+                            expanded = showFileMenu,
+                            onDismissRequest = { showFileMenu = false }
+                        ) {
+                            DropdownMenuItem(
+                                text = { Text("打开方式") },
+                                onClick = {
+                                    showFileMenu = false
+                                    onOpen()
+                                }
+                            )
+                            DropdownMenuItem(
+                                text = { Text("分享方式") },
+                                onClick = {
+                                    showFileMenu = false
+                                    onShare()
+                                }
+                            )
+                        }
+                    }
+                }
             }
             IconActionButton(
                 Icons.Filled.Delete,
