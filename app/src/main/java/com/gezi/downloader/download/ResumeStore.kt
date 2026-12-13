@@ -3,8 +3,13 @@ package com.gezi.downloader.download
 import android.util.Base64
 import java.io.File
 
-/** 单个分片的续传状态。 */
-data class ResumeChunk(val start: Long, val end: Long, var position: Long)
+/**
+ * 单个分片的续传状态。
+ *
+ * [end] 可变：收尾期会把慢分片的剩余段切一半出去交给空闲连接（见 DownloadManager.splitTail），
+ * 原分片的 end 会收缩到切分点。
+ */
+data class ResumeChunk(val start: Long, var end: Long, var position: Long)
 
 /** 续传状态。 */
 data class ResumeState(

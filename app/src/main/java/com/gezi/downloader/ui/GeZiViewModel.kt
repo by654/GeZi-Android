@@ -791,6 +791,44 @@ class GeZiViewModel(app: Application) : AndroidViewModel(app) {
     fun cancelDownload(id: String) = downloadManager.cancel(id)
     fun removeDownload(id: String) = downloadManager.remove(id)
 
+    /** 全部暂停：只动正在跑/等待中的，已完成的不碰。 */
+    fun pauseAllDownloads() {
+        var n = 0
+        downloads.value.forEach {
+            val s = it.progress.state
+            if (s == DownloadState.Running || s == DownloadState.Pending) {
+                downloadManager.pause(it.task.id)
+                n++
+            }
+        }
+        _message.value = if (n > 0) "已暂停 $n 个任务" else "没有正在下载的任务"
+    }
+
+    /** 全部继续：暂停和失败的都重新排队。 */
+    fun resumeAllDownloads() {
+        var n = 0
+        downloads.value.forEach {
+            val s = it.progress.state
+            if (s == DownloadState.Paused || s == DownloadState.Failed) {
+                downloadManager.resume(it.task.id)
+                n++
+            }
+        }
+        _message.value = if (n > 0) "已继续 $n 个任务" else "没有可继续的任务"
+    }
+
+    /** 清掉所有已完成的记录（不动文件）。 */
+    fun clearFinishedDownloads() {
+        var n = 0
+        downloads.value.forEach {
+            if (it.progress.state == DownloadState.Completed) {
+                downloadManager.remove(it.task.id)
+                n++
+            }
+        }
+        _message.value = if (n > 0) "已清理 $n 条完成记录" else "没有已完成的记录"
+    }
+
     // ============================================================
     // 账号
     // ============================================================

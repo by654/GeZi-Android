@@ -53,9 +53,34 @@ data class DownloadProgress(
     val error: String = ""
 )
 
+/** 下载任务的运行统计（详情面板用）。 */
+data class TaskStats(
+    /** 正在跑的分片（真正持有 HTTP 连接的 worker 数）。 */
+    val activeChunks: Int = 0,
+    val chunkTotal: Int = 0,
+    val chunkDone: Int = 0,
+    /** 请求失败次数（不含换链导致的主动断开）。 */
+    val retryCount: Long = 0,
+    /** 换链次数。 */
+    val healCount: Int = 0,
+    val avgSpeed: Long = 0,
+    val peakSpeed: Long = 0,
+    val elapsedMs: Long = 0,
+    /** 当前下载节点主机。 */
+    val host: String = "",
+    /** 校验状态：空 = 未开始，"通过" / "失败" / "已跳过"。 */
+    val verifyState: String = "",
+    /** 最近 60 个速度采样（4 秒一个），用来画曲线。 */
+    val speedHistory: List<Long> = emptyList(),
+    val linkPoolSize: Int = 0,
+    /** 自适应后的并发上限。 */
+    val concurrencyCap: Int = 0
+)
+
 /** 运行时任务信息（含进度）。 */
 data class TaskInfo(
     val task: DownloadTask,
     val progress: DownloadProgress,
-    val filePath: String = ""
+    val filePath: String = "",
+    val stats: TaskStats = TaskStats()
 )

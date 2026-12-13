@@ -25,7 +25,19 @@ object TaskStore {
     data class Snapshot(
         val task: DownloadTask,
         val state: DownloadState,
-        val downloaded: Long
+        val downloaded: Long,
+        // ---- 详情面板统计：不落盘的话，重启后「平均速度/节点/校验结果」全是空的 ----
+        val savedPath: String = "",
+        val elapsedMs: Long = 0,
+        val avgSpeed: Long = 0,
+        val peakSpeed: Long = 0,
+        val chunkTotal: Int = 0,
+        val chunkDone: Int = 0,
+        val host: String = "",
+        val verifyState: String = "",
+        val healCount: Int = 0,
+        val retryCount: Long = 0,
+        val speedHistory: List<Long> = emptyList()
     )
 
     private fun file(): File = File(AppContext.app.filesDir, "tasks.json")
@@ -55,6 +67,17 @@ object TaskStore {
                         .put("token", t.token)
                         .put("state", s.state.name)
                         .put("downloaded", s.downloaded)
+                        .put("savedPath", s.savedPath)
+                        .put("elapsedMs", s.elapsedMs)
+                        .put("avgSpeed", s.avgSpeed)
+                        .put("peakSpeed", s.peakSpeed)
+                        .put("chunkTotal", s.chunkTotal)
+                        .put("chunkDone", s.chunkDone)
+                        .put("host", s.host)
+                        .put("verifyState", s.verifyState)
+                        .put("healCount", s.healCount)
+                        .put("retryCount", s.retryCount)
+                        .put("speedHistory", JSONArray(s.speedHistory))
                         .put("headers", JSONObject(t.headers))
                         .put("urls", JSONArray(t.urls))
                 )
@@ -104,7 +127,26 @@ object TaskStore {
                 )
                 val state = runCatching { DownloadState.valueOf(o.optString("state", "Paused")) }
                     .getOrDefault(DownloadState.Paused)
-                Snapshot(task, state, o.optLong("downloaded"))
+                val history = mutableListOf<Long>()
+                o.optJSONArray("speedHistory")?.let { a ->
+                    for (j in 0 until a.length()) history.add(a.optLong(j))
+                }
+                Snapshot(
+                    task = task,
+                    state = state,
+                    downloaded = o.optLong("downloaded"),
+                    savedPath = o.optString("savedPath"),
+                    elapsedMs = o.optLong("elapsedMs"),
+                    avgSpeed = o.optLong("avgSpeed"),
+                    peakSpeed = o.optLong("peakSpeed"),
+                    chunkTotal = o.optInt("chunkTotal"),
+                    chunkDone = o.optInt("chunkDone"),
+                    host = o.optString("host"),
+                    verifyState = o.optString("verifyState"),
+                    healCount = o.optInt("healCount"),
+                    retryCount = o.optLong("retryCount"),
+                    speedHistory = history
+                )
             }
         } catch (e: Exception) {
             LogStore.w(TAG, "读取任务列表失败：${e.message}")
