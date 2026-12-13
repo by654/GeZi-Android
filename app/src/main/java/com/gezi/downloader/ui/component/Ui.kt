@@ -752,6 +752,7 @@ fun panLabel(kind: com.gezi.downloader.core.PanKind): String = when (kind) {
     com.gezi.downloader.core.PanKind.Uc -> "UC 网盘"
     com.gezi.downloader.core.PanKind.Aliyun -> "阿里云盘"
     com.gezi.downloader.core.PanKind.Xunlei -> "迅雷云盘"
+    com.gezi.downloader.core.PanKind.GitHub -> "GitHub"
 }
 
 fun panShortLabel(kind: com.gezi.downloader.core.PanKind): String = when (kind) {
@@ -759,6 +760,7 @@ fun panShortLabel(kind: com.gezi.downloader.core.PanKind): String = when (kind) 
     com.gezi.downloader.core.PanKind.Uc -> "UC"
     com.gezi.downloader.core.PanKind.Aliyun -> "阿里"
     com.gezi.downloader.core.PanKind.Xunlei -> "迅雷"
+    com.gezi.downloader.core.PanKind.GitHub -> "GitHub"
 }
 
 /** 统一样式的对话框容器。 */

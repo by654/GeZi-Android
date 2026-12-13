@@ -36,7 +36,12 @@ data class DownloadTask(
     /** 分享提取码。 */
     val passcode: String = "",
     /** 分片 token（fids_token），分享文件取链必需。 */
-    val token: String = ""
+    val token: String = "",
+    /**
+     * 强制做哈希校验（不受全局「下载完成后全量哈希校验」开关影响）。
+     * GitHub 走公共镜像，镜像返回 200 但内容是错误页的情况很常见，必须校验。
+     */
+    val forceVerify: Boolean = false
 )
 
 /** 进度快照。 */

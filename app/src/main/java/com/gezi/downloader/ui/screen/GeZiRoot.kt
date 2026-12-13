@@ -13,6 +13,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Cloud
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.FormatListBulleted
@@ -46,6 +47,7 @@ import kotlinx.coroutines.launch
 enum class NavPage(val label: String, val icon: ImageVector) {
     Download("下载", Icons.Filled.Download),
     Tasks("任务", Icons.Filled.FormatListBulleted),
+    GitHub("GitHub", Icons.Filled.Cloud),
     Settings("设置", Icons.Filled.Settings),
     Login("登录", Icons.Filled.Person),
     About("关于", Icons.Filled.Info)
@@ -57,6 +59,7 @@ fun GeZiRoot(vm: GeZiViewModel, initialPage: String? = null) {
         mutableStateOf(
             when (initialPage?.lowercase()) {
                 "tasks" -> NavPage.Tasks
+                "github" -> NavPage.GitHub
                 "settings" -> NavPage.Settings
                 "login" -> NavPage.Login
                 "about" -> NavPage.About
@@ -161,6 +164,7 @@ private fun PageContent(vm: GeZiViewModel, page: NavPage) {
         when (current) {
             NavPage.Download -> DownloadScreen(vm)
             NavPage.Tasks -> TasksScreen(vm)
+            NavPage.GitHub -> GitHubScreen(vm)
             NavPage.Settings -> SettingsScreen(vm)
             NavPage.Login -> LoginScreen(vm)
             NavPage.About -> AboutScreen(vm)
@@ -177,7 +181,7 @@ private fun Sidebar(vm: GeZiViewModel, current: NavPage, onSelect: (NavPage) -> 
 
     // 同一网盘可能有多个账号档案，侧栏只显示每个网盘当前使用的那一个。
     val shownAccounts = remember(accounts) {
-        PanKind.entries.mapNotNull { k -> accounts.firstOrNull { it.kind == k } }
+        PanKind.driveKinds.mapNotNull { k -> accounts.firstOrNull { it.kind == k } }
     }
 
     LaunchedEffect(accounts) {

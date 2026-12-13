@@ -75,5 +75,6 @@ object PanUrlParser {
         PanKind.Uc -> "UC网盘"
         PanKind.Aliyun -> "阿里云盘"
         PanKind.Xunlei -> "迅雷云盘"
+        PanKind.GitHub -> "GitHub"
     }
 }

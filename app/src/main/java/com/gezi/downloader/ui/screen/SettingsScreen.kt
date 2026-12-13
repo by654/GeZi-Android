@@ -242,7 +242,7 @@ private fun NetworkCard(
                     .border(1.dp, colors.border, RoundedCornerShape(9.dp))
                     .background(colors.surface)
             ) {
-                PanKind.entries.forEachIndexed { index, pan ->
+                PanKind.driveKinds.forEachIndexed { index, pan ->
                     if (index > 0) {
                         Box(Modifier.width(1.dp).padding(vertical = 7.dp).background(colors.border))
                     }

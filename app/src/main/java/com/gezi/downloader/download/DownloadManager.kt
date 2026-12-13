@@ -631,7 +631,7 @@ class DownloadManager(private val context: Context) {
 
         /** 完成后：严格哈希校验 + 清理云盘转存副本。 */
         private fun finishTask(file: File) {
-            if (settings.strictVerify) {
+            if (settings.strictVerify || spec.forceVerify) {
                 val mismatch = verifyHash(file)
                 if (mismatch != null) {
                     state = DownloadState.Failed
@@ -735,6 +735,8 @@ class DownloadManager(private val context: Context) {
             PanKind.Xunlei -> 512.0 * 1024
             PanKind.Aliyun -> 2.5 * 1024 * 1024
             PanKind.Uc -> 1.5 * 1024 * 1024
+            // GitHub 走公共镜像，本来就不快，阈值定太高会一直误判掉速
+            PanKind.GitHub -> 800.0 * 1024
             else -> 5.0 * 1024 * 1024
         }
 

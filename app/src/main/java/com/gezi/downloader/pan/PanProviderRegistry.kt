@@ -7,6 +7,8 @@ import org.json.JSONObject
 object PanProviderRegistry {
 
     fun create(kind: PanKind, credential: String): PanProvider = when (kind) {
+        // GitHub 走独立链路（无账号、无取链接口），不经过网盘 provider
+        PanKind.GitHub -> throw PanApiException("GitHub 下载无需账号，请在「GitHub」页操作")
         PanKind.Quark -> QuarkProviderAdapter(credential)
         PanKind.Uc -> UcDriveClient(credential)
         PanKind.Aliyun -> {

@@ -129,6 +129,23 @@ object TaskStore {
         val t = snapshot.task
         val kind = t.panKind
         val headers = DownloadHeaders.rebuild(kind, t.headers)
+
+        // GitHub 没有账号也没有取链接口：重新算一遍可用节点即可。
+        // 原始 github.com 直链存在 fid 里，task.url 可能是某个镜像地址（会失效）。
+        if (kind == com.gezi.downloader.core.PanKind.GitHub) {
+            val origin = t.fid.ifEmpty { t.url }
+            return t.copy(
+                referer = "https://github.com/",
+                headers = headers,
+                headerRefresher = { DownloadHeaders.forKind(kind) },
+                refresher = {
+                    runCatching {
+                        com.gezi.downloader.github.GitHubCenter.candidates(origin).firstOrNull()
+                    }.getOrNull()
+                }
+            )
+        }
+
         val withHeaders = t.copy(
             referer = if (t.referer.isNotEmpty()) t.referer else DownloadHeaders.refererFor(kind),
             headers = headers,

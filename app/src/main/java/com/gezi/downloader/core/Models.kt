@@ -1,7 +1,20 @@
 package com.gezi.downloader.core
 
-/** 支持的网盘种类。 */
-enum class PanKind { Quark, Uc, Aliyun, Xunlei }
+/** 支持的下载来源种类。 */
+enum class PanKind {
+    Quark, Uc, Aliyun, Xunlei,
+
+    /**
+     * GitHub 不是网盘，但它复用同一套分片下载引擎与任务面板，
+     * 因此也占一个「来源」种类（无账号、无登录、无转存）。
+     */
+    GitHub;
+
+    companion object {
+        /** 需要账号登录的网盘：登录页、设置页、侧栏只应遍历这些，不能把 GitHub 混进去。 */
+        val driveKinds: List<PanKind> = listOf(Quark, Uc, Aliyun, Xunlei)
+    }
+}
 
 /** 从分享链接/文案里解析出来的引用。 */
 data class PanShareRef(

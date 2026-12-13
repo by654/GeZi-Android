@@ -5,6 +5,14 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.gezi.downloader.AppContext
 import com.gezi.downloader.BuildConfig
+import com.gezi.downloader.github.AbiTag
+import com.gezi.downloader.github.GitHubApi
+import com.gezi.downloader.github.GitHubAsset
+import com.gezi.downloader.github.GitHubBoard
+import com.gezi.downloader.github.GitHubCenter
+import com.gezi.downloader.github.GitHubMirrors
+import com.gezi.downloader.github.MirrorNode
+import com.gezi.downloader.github.MirrorProbe
 import com.gezi.downloader.core.*
 import com.gezi.downloader.download.*
 import com.gezi.downloader.pan.PanProviderRegistry
@@ -154,9 +162,21 @@ class GeZiViewModel(app: Application) : AndroidViewModel(app) {
     val downloadDir: StateFlow<String> = _downloadDir
 
     private val _panThreads = MutableStateFlow(
-        PanKind.entries.map { it to settingsStore.threadsOf(it.name) }.toMap()
+        PanKind.driveKinds.map { it to settingsStore.threadsOf(it.name) }.toMap()
     )
     val panThreads: StateFlow<Map<PanKind, Int>> = _panThreads
+
+    // ---------------- GitHub ----------------
+
+    private val _gitHub = MutableStateFlow(
+        GitHubUiState(
+            token = settingsStore.githubToken,
+            accel = settingsStore.githubAccel,
+            abiFilter = settingsStore.githubAbiFilter,
+            abi = AbiTag.current()
+        )
+    )
+    val gitHub: StateFlow<GitHubUiState> = _gitHub
 
     // ---------------- 导出 / 更新 ----------------
 
@@ -418,6 +438,231 @@ class GeZiViewModel(app: Application) : AndroidViewModel(app) {
                 _loadingLinks.value = false
             }
         }
+    }
+
+    // ============================================================
+    // GitHub
+    // ============================================================
+
+    fun setGitHubInput(text: String) {
+        _gitHub.value = _gitHub.value.copy(input = text)
+    }
+
+    fun parseGitHub() {
+        val st = _gitHub.value
+        val text = st.input.trim()
+        if (text.isEmpty()) {
+            _gitHub.value = st.copy(error = "请先粘贴 GitHub 链接，或直接输入 owner/repo")
+            return
+        }
+        viewModelScope.launch {
+            _gitHub.value = _gitHub.value.copy(parsing = true, error = "", selected = emptySet())
+            try {
+                val board = GitHubCenter.load(text, st.token, useMirrors = st.accel)
+                _gitHub.value = _gitHub.value.copy(
+                    parsing = false,
+                    board = board,
+                    nodeLabel = board.nodeLabel,
+                    selected = defaultGitHubSelection(board, _gitHub.value)
+                )
+                LogStore.i(
+                    "GitHub",
+                    "解析成功：${text.take(80)} → ${board.repo?.fullName ?: board.single?.fileName}，" +
+                        "版本 ${board.releases.size} 个，附件 ${board.assets.size} 个，节点 ${board.nodeLabel}"
+                )
+                historyStore.addHistory(HistoryItem(text, text, PanKind.GitHub, System.currentTimeMillis()))
+                _history.value = historyStore.history()
+                SoundFx.success()
+                if (board.emptyReleases) _message.value = "该仓库没有发布 Release，可以下载源码包"
+            } catch (e: Exception) {
+                _gitHub.value = _gitHub.value.copy(parsing = false, error = e.message ?: "解析失败")
+                LogStore.e("GitHub", "解析失败：${text.take(80)} · ${e.message}")
+                SoundFx.error()
+            }
+        }
+    }
+
+    /** 默认勾选：跳过源码包/校验文件/桌面安装包，优先匹配本机 ABI。 */
+    private fun defaultGitHubSelection(board: GitHubBoard, st: GitHubUiState): Set<Long> {
+        val assets = board.assets
+        if (assets.isEmpty()) return emptySet()
+        val usable = assets.filter { !it.phoneNoise }.ifEmpty { assets }
+        val matched = if (st.abiFilter) usable.filter { AbiTag.matches(it.name) } else usable
+        val pool = matched.ifEmpty { usable }
+        return if (pool.size <= 3) pool.map { it.id }.toSet() else pool.take(1).map { it.id }.toSet()
+    }
+
+    fun selectGitHubRelease(index: Int) {
+        val st = _gitHub.value
+        val board = st.board ?: return
+        if (index !in board.releases.indices) return
+        val next = board.copy(releaseIndex = index)
+        _gitHub.value = st.copy(board = next, selected = defaultGitHubSelection(next, st))
+    }
+
+    fun toggleGitHubAsset(id: Long, checked: Boolean) {
+        val cur = _gitHub.value.selected.toMutableSet()
+        if (checked) cur.add(id) else cur.remove(id)
+        _gitHub.value = _gitHub.value.copy(selected = cur)
+    }
+
+    fun selectAllGitHubAssets() {
+        val st = _gitHub.value
+        val assets = st.board?.assets ?: return
+        _gitHub.value = st.copy(selected = assets.filter { !it.phoneNoise }.map { it.id }.toSet())
+    }
+
+    fun clearGitHubSelection() {
+        _gitHub.value = _gitHub.value.copy(selected = emptySet())
+    }
+
+    fun setGitHubAbiFilter(value: Boolean) {
+        settingsStore.githubAbiFilter = value
+        val st = _gitHub.value
+        val board = st.board
+        val next = st.copy(
+            abiFilter = value,
+            selected = if (board != null) defaultGitHubSelection(board, st.copy(abiFilter = value)) else emptySet()
+        )
+        _gitHub.value = next
+    }
+
+    fun setGitHubAccel(value: Boolean) {
+        settingsStore.githubAccel = value
+        _gitHub.value = _gitHub.value.copy(accel = value)
+    }
+
+    fun setGitHubToken(text: String) {
+        settingsStore.githubToken = text
+        GitHubApi.clearCache()
+        _gitHub.value = _gitHub.value.copy(token = settingsStore.githubToken)
+    }
+
+    fun addGitHubNode(label: String, prefix: String): Boolean {
+        val ok = GitHubMirrors.addCustom(label, prefix)
+        if (ok) _gitHub.value = _gitHub.value.copy(nodes = emptyList(), nodeLabel = "")
+        return ok
+    }
+
+    fun removeGitHubNode(node: MirrorNode) {
+        GitHubMirrors.removeCustom(node)
+        _gitHub.value = _gitHub.value.copy(nodes = emptyList())
+    }
+
+    fun resetGitHubNodes() {
+        GitHubMirrors.resetStats()
+        _gitHub.value = _gitHub.value.copy(nodes = emptyList(), nodeLabel = "")
+        _message.value = "节点统计已重置"
+    }
+
+    /** 对当前文件实测所有节点（并发，5 秒超时）。 */
+    fun probeGitHubNodes() {
+        val st = _gitHub.value
+        val sample = st.board?.assets?.firstOrNull()?.url
+            ?: st.board?.single?.directUrl
+        if (sample.isNullOrEmpty()) {
+            _message.value = "先解析一个带文件的仓库再测速"
+            return
+        }
+        if (!st.accel) {
+            _message.value = "加速已关闭，当前只用直连"
+            return
+        }
+        viewModelScope.launch {
+            _gitHub.value = _gitHub.value.copy(probing = true)
+            try {
+                val ranked = GitHubCenter.probeNodes(sample)
+                _gitHub.value = _gitHub.value.copy(
+                    probing = false,
+                    nodes = ranked,
+                    nodeLabel = GitHubMirrors.describeRank(ranked)
+                )
+                _message.value = GitHubMirrors.describeRank(ranked)
+            } catch (e: Exception) {
+                _gitHub.value = _gitHub.value.copy(probing = false)
+                _message.value = e.message ?: "测速失败"
+            }
+        }
+    }
+
+    fun downloadGitHubSelected() {
+        val st = _gitHub.value
+        val board = st.board ?: return
+        viewModelScope.launch {
+            _gitHub.value = _gitHub.value.copy(downloading = true)
+            try {
+                val single = board.single
+                if (single != null) {
+                    val cands = GitHubCenter.candidates(single.directUrl, st.accel)
+                    val url = cands.firstOrNull() ?: single.directUrl
+                    enqueueGitHub(
+                        name = single.fileName.ifEmpty { url.substringAfterLast('/') },
+                        origin = single.directUrl,
+                        candidates = cands,
+                        size = board.sizeHint,
+                        sha256 = ""
+                    )
+                    _message.value = "已加入下载队列：1 个文件"
+                } else {
+                    val chosen = board.assets.filter { it.id in st.selected }
+                    if (chosen.isEmpty()) {
+                        _message.value = "请先选择要下载的文件"
+                        return@launch
+                    }
+                    chosen.forEach { asset ->
+                        val cands = GitHubCenter.candidates(asset.url, st.accel)
+                        enqueueGitHub(
+                            name = asset.name,
+                            origin = asset.url,
+                            candidates = cands,
+                            size = asset.size,
+                            sha256 = asset.sha256
+                        )
+                    }
+                    _message.value = "已加入下载队列：${chosen.size} 个文件"
+                }
+                LogStore.i("GitHub", "入队完成：${board.repo?.fullName ?: board.single?.fileName}，节点 ${st.nodeLabel}")
+            } catch (e: Exception) {
+                _message.value = e.message ?: "加入下载失败"
+                LogStore.e("GitHub", "加入下载失败：${e.message}")
+            } finally {
+                _gitHub.value = _gitHub.value.copy(downloading = false)
+            }
+        }
+    }
+
+    /**
+     * 真正落到下载队列。
+     *
+     * `url` 用实测最快的节点，其余节点塞进 `urls` 当作换链池——
+     * 掉速时引擎会在池里换一条完全不同的镜像，而不是重复请求同一个地址。
+     * `fid` 存原始 github.com 地址：任务重启后据此重新算节点，镜像失效也能自愈。
+     */
+    private fun enqueueGitHub(
+        name: String,
+        origin: String,
+        candidates: List<String>,
+        size: Long,
+        sha256: String
+    ) {
+        val list = candidates.ifEmpty { listOf(origin) }
+        downloadManager.enqueue(
+            DownloadTask(
+                id = UUID.randomUUID().toString(),
+                name = name,
+                url = list.first(),
+                referer = "https://github.com/",
+                size = size,
+                panKind = PanKind.GitHub,
+                fid = origin,
+                sha256 = sha256,
+                headers = downloadHeadersFor(PanKind.GitHub),
+                urls = list.drop(1),
+                headerRefresher = { downloadHeadersFor(PanKind.GitHub) },
+                refresher = { GitHubCenter.refreshUrl(origin) },
+                forceVerify = sha256.isNotEmpty()
+            )
+        )
     }
 
     // ============================================================
@@ -850,7 +1095,7 @@ class GeZiViewModel(app: Application) : AndroidViewModel(app) {
 
     fun setPanThreads(kind: PanKind, value: Int) {
         settingsStore.setThreadsOf(kind.name, value)
-        _panThreads.value = PanKind.entries.map { it to settingsStore.threadsOf(it.name) }.toMap()
+        _panThreads.value = PanKind.driveKinds.map { it to settingsStore.threadsOf(it.name) }.toMap()
     }
 
     // ============================================================
@@ -1023,6 +1268,7 @@ class GeZiViewModel(app: Application) : AndroidViewModel(app) {
         PanKind.Uc -> "UC 网盘"
         PanKind.Aliyun -> "阿里云盘"
         PanKind.Xunlei -> "迅雷云盘"
+        PanKind.GitHub -> "GitHub"
     }
 
     /** 按 fid 归并多入口直链，供链接池分流。 */
@@ -1055,6 +1301,7 @@ class GeZiViewModel(app: Application) : AndroidViewModel(app) {
         PanKind.Uc -> "https://drive.uc.cn/"
         PanKind.Aliyun -> "https://www.aliyundrive.com/"
         PanKind.Xunlei -> "https://pan.xunlei.com/"
+        PanKind.GitHub -> "https://github.com/"
     }
 
     /**
@@ -1090,4 +1337,22 @@ data class UpdateInfo(
     val version: String,
     val notes: String,
     val url: String
+)
+
+/** GitHub 页的界面状态。 */
+data class GitHubUiState(
+    val input: String = "",
+    val parsing: Boolean = false,
+    val error: String = "",
+    val board: GitHubBoard? = null,
+    val selected: Set<Long> = emptySet(),
+    val nodeLabel: String = "",
+    val probing: Boolean = false,
+    val downloading: Boolean = false,
+    /** 最近一次测速结果（空表示还没测） */
+    val nodes: List<MirrorProbe> = emptyList(),
+    val token: String = "",
+    val accel: Boolean = true,
+    val abiFilter: Boolean = true,
+    val abi: String = ""
 )

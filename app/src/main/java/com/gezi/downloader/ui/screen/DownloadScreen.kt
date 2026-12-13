@@ -156,7 +156,7 @@ fun DownloadScreen(vm: GeZiViewModel) {
                     vm = vm,
                     compact = compact,
                     kind = ownKind,
-                    accounts = PanKind.entries.filter { k -> accounts.any { it.kind == k } },
+                    accounts = PanKind.driveKinds.filter { k -> accounts.any { it.kind == k } },
                     files = ownFiles,
                     path = ownPath,
                     loading = ownLoading,

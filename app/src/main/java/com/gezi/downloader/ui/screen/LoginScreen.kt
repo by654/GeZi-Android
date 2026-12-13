@@ -95,7 +95,7 @@ fun LoginScreen(vm: GeZiViewModel) {
             }
             Spacer(Modifier.height(12.dp))
 
-            val kindRows = PanKind.entries.chunked(columns)
+            val kindRows = PanKind.driveKinds.chunked(columns)
             kindRows.forEach { rowKinds ->
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     rowKinds.forEach { kind ->
@@ -178,6 +178,7 @@ private fun PanCard(
                 PanKind.Uc -> "内嵌登录或粘贴 Cookie"
                 PanKind.Aliyun -> "粘贴 refresh_token"
                 PanKind.Xunlei -> "扫码 / 网页登录（自动抓取）"
+                PanKind.GitHub -> "GitHub 无需登录"
             }
         )
 
@@ -286,6 +287,7 @@ private fun LoginDialog(
                         "推荐用「扫码 / 网页登录」让 App 自动抓取（含设备号与验证码种子）。\n" +
                             "也可粘贴别处导出的 xlrec:… 记录；单独粘贴 a1. 开头的 refresh_token 通常无效——" +
                             "它和浏览器设备号绑定，且用一次就轮换。"
+                    PanKind.GitHub -> "GitHub 无需登录，直接到「GitHub」页粘贴仓库或 Release 链接。"
                 }
             )
             Spacer(Modifier.height(12.dp))
@@ -419,6 +421,7 @@ private fun WebLoginDialog(
         PanKind.Uc -> "https://drive.uc.cn/"
         PanKind.Aliyun -> "https://www.alipan.com/sign/in"
         PanKind.Xunlei -> "https://pan.xunlei.com/login"
+        PanKind.GitHub -> "https://github.com/"
     }
     var cookie by remember { mutableStateOf("") }
     var jsDump by remember { mutableStateOf("") }
@@ -892,6 +895,8 @@ private fun extractCredential(kind: PanKind, cookie: String, dump: String): Stri
         PanKind.Xunlei ->
             Regex("xlrec:[A-Za-z0-9+/=_\\-.|]+").find(src)?.value
                 ?: Regex("eyJ[A-Za-z0-9_\\-]+\\.[A-Za-z0-9_\\-]+\\.[A-Za-z0-9_\\-]+").find(src)?.value
+
+        PanKind.GitHub -> null
     }
 }
 

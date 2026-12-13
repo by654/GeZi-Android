@@ -16,6 +16,7 @@ object DownloadHeaders {
         PanKind.Uc -> "https://drive.uc.cn/"
         PanKind.Aliyun -> "https://www.aliyundrive.com/"
         PanKind.Xunlei -> "https://pan.xunlei.com/"
+        PanKind.GitHub -> "https://github.com/"
     }
 
     fun originFor(kind: PanKind): String = PanClientProfile.forKind(kind).origin

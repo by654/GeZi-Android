@@ -124,6 +124,33 @@ class SettingsStore(context: Context) {
         get() = prefs.getString("ignored_version", "") ?: ""
         set(v) = prefs.edit().putString("ignored_version", v).apply()
 
+    // ---------------- GitHub ----------------
+
+    /**
+     * GitHub Personal Access Token（可选）。
+     * 未登录时 API 限额 60 次/小时（按出口 IP），填了之后 5000 次/小时，还能访问私有仓库。
+     * 与网盘凭证一样用 Keystore 加密后再落盘，不存明文。
+     */
+    var githubToken: String
+        get() {
+            val stored = prefs.getString("github_token_enc", "") ?: ""
+            return if (stored.isEmpty()) "" else CredentialCipher.decrypt(stored)
+        }
+        set(v) {
+            val enc = if (v.isBlank()) "" else CredentialCipher.encrypt(v.trim())
+            prefs.edit().putString("github_token_enc", enc).apply()
+        }
+
+    /** GitHub 是否走加速节点（关闭后只用直连，适合能直连的网络）。 */
+    var githubAccel: Boolean
+        get() = prefs.getBoolean("github_accel", true)
+        set(v) = prefs.edit().putBoolean("github_accel", v).apply()
+
+    /** GitHub 资产默认只勾选匹配本机 ABI 的文件。 */
+    var githubAbiFilter: Boolean
+        get() = prefs.getBoolean("github_abi_filter", true)
+        set(v) = prefs.edit().putBoolean("github_abi_filter", v).apply()
+
     // ---------------- 单网盘连接数 ----------------
 
     var quarkThreads: Int
@@ -142,11 +169,21 @@ class SettingsStore(context: Context) {
         get() = prefs.getInt("xunlei_threads_v2", 32)
         set(v) = prefs.edit().putInt("xunlei_threads_v2", v).apply()
 
+    /**
+     * GitHub 单文件并发。
+     * 公共镜像对单 IP 的并发很敏感，32 条会把节点压出「206 但流被掐断」，
+     * 所以默认只开 16 条；能直连且想跑满的用户可自行调高。
+     */
+    var githubThreads: Int
+        get() = prefs.getInt("github_threads_v2", 16)
+        set(v) = prefs.edit().putInt("github_threads_v2", v.coerceIn(1, MAX_CHUNK_THREADS)).apply()
+
     fun threadsOf(kindName: String): Int = when (kindName) {
         "Quark" -> quarkThreads
         "Uc" -> ucThreads
         "Aliyun" -> aliyunThreads
         "Xunlei" -> xunleiThreads
+        "GitHub" -> githubThreads
         else -> 32
     }
 
@@ -157,6 +194,7 @@ class SettingsStore(context: Context) {
             "Uc" -> ucThreads = v
             "Aliyun" -> aliyunThreads = v
             "Xunlei" -> xunleiThreads = v
+            "GitHub" -> githubThreads = v
         }
     }
 }

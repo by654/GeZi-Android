@@ -74,6 +74,13 @@ object PanClientProfile {
                 "https://pan.xunlei.com/", "https://pan.xunlei.com",
                 emptyMap(), common(null),
                 setOf("Sec-Ch-Ua", "Sec-Ch-Ua-Mobile", "Sec-Ch-Ua-Platform"), false
+            ),
+            // GitHub 不是网盘：没有 Cookie、没有签名，只要一个正常的浏览器 UA + Referer。
+            // 镜像节点会拿这份头去拉文件，UA 太奇怪会被部分节点直接拒。
+            PanKind.GitHub to Profile(
+                PanKind.GitHub, aliUa, aliUa,
+                "https://github.com/", "https://github.com",
+                emptyMap(), emptyMap(), emptySet(), false
             )
         )
     }
