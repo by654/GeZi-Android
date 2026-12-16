@@ -6,7 +6,6 @@ import java.net.URL
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
-/** 简单 HTTP 响应。 */
 data class HttpResponse(
     val status: Int,
     val body: String,
@@ -14,10 +13,6 @@ data class HttpResponse(
     val setCookies: Map<String, String> = emptyMap()
 )
 
-/**
- * 基于 HttpURLConnection 的轻量 HTTP 客户端。
- * 支持 JSON GET/POST、自定义请求头、指数退避重试。
- */
 object HttpClient {
 
     suspend fun request(
@@ -34,7 +29,6 @@ object HttpClient {
                 return@withContext doRequest(method, url, headers, body, timeoutSeconds)
             } catch (e: Exception) {
                 lastEx = e
-                // 只对可重试的传输错误退避
                 val retriable = e !is PanApiException
                 if (retriable && attempt < maxAttempts - 1) {
                     val ms = (600 * Math.pow(2.2, attempt.toDouble()) * (0.6 + 0.8 * Math.random())).toInt()
@@ -83,7 +77,6 @@ object HttpClient {
             val stream = if (status in 200..299) conn.inputStream else conn.errorStream
             val text = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() } ?: ""
 
-            // 解析 Set-Cookie
             val cookies = mutableMapOf<String, String>()
             val rawHeaders = conn.headerFields
             rawHeaders?.entries?.forEach { (k, values) ->
@@ -106,7 +99,6 @@ object HttpClient {
     }
 }
 
-/** 把 Map 转成 JSONObject（用于请求体）。 */
 fun mapToJson(map: Map<String, Any?>): JSONObject {
     val o = JSONObject()
     for ((k, v) in map) o.put(k, v)

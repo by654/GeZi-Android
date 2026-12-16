@@ -1,6 +1,5 @@
 package com.gezi.downloader.pan
 
-/** 阿里云盘端点与常量。 */
 object AliyunConstants {
     const val AUTH_BASE = "https://auth.aliyundrive.com"
     const val OPEN_AUTH_BASE = "https://open.aliyundrive.com"

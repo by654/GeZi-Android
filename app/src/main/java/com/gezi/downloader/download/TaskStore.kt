@@ -12,12 +12,6 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 
-/**
- * 任务持久化：把任务列表写到 files/tasks.json，重启后重新入队。
- *
- * 只存**数据**（URL、大小、来源上下文、状态），不存闭包；
- * 恢复时按 [fromShare] / [fid] 重新拼出取链回调，配合 ResumeStore 的分片快照实现断点续传。
- */
 object TaskStore {
 
     private const val TAG = "TaskStore"
@@ -26,7 +20,6 @@ object TaskStore {
         val task: DownloadTask,
         val state: DownloadState,
         val downloaded: Long,
-        // ---- 详情面板统计：不落盘的话，重启后「平均速度/节点/校验结果」全是空的 ----
         val savedPath: String = "",
         val elapsedMs: Long = 0,
         val avgSpeed: Long = 0,
@@ -65,6 +58,9 @@ object TaskStore {
                         .put("stoken", t.stoken)
                         .put("passcode", t.passcode)
                         .put("token", t.token)
+                        .put("priority", t.priority)
+                        .put("maxSpeedKB", t.maxSpeedKB)
+                        .put("relativeDir", t.relativeDir)
                         .put("state", s.state.name)
                         .put("downloaded", s.downloaded)
                         .put("savedPath", s.savedPath)
@@ -123,7 +119,10 @@ object TaskStore {
                     pwdId = o.optString("pwdId"),
                     stoken = o.optString("stoken"),
                     passcode = o.optString("passcode"),
-                    token = o.optString("token")
+                    token = o.optString("token"),
+                    priority = o.optInt("priority", 0),
+                    maxSpeedKB = o.optInt("maxSpeedKB", 0),
+                    relativeDir = o.optString("relativeDir")
                 )
                 val state = runCatching { DownloadState.valueOf(o.optString("state", "Paused")) }
                     .getOrDefault(DownloadState.Paused)
@@ -161,19 +160,21 @@ object TaskStore {
         }
     }
 
-    /**
-     * 恢复任务：重建下载头 / 取链回调。
-     *
-     * 分享任务在 stoken 过期时会重新 `getStoken` 再取链，
-     * 避免「重启后接着下」的第一条请求就是 401。
-     */
     fun revive(snapshot: Snapshot): DownloadTask {
         val t = snapshot.task
         val kind = t.panKind
         val headers = DownloadHeaders.rebuild(kind, t.headers)
 
-        // GitHub 没有账号也没有取链接口：重新算一遍可用节点即可。
-        // 原始 github.com 直链存在 fid 里，task.url 可能是某个镜像地址（会失效）。
+        if (kind == com.gezi.downloader.core.PanKind.Direct ||
+            kind == com.gezi.downloader.core.PanKind.Ftp ||
+            kind == com.gezi.downloader.core.PanKind.Sftp
+        ) {
+            return t.copy(
+                headers = headers,
+                headerRefresher = { DownloadHeaders.forKind(kind) }
+            )
+        }
+
         if (kind == com.gezi.downloader.core.PanKind.GitHub) {
             val origin = t.fid.ifEmpty { t.url }
             return t.copy(
@@ -202,7 +203,6 @@ object TaskStore {
             val account = AppContext.accountStore.byKind(t.panKind)
             val provider = PanProviderRegistry.create(t.panKind, account?.credential ?: "")
             if (t.fromShare) {
-                // 已转存过（storedId 有值）：直接按自己网盘的 fid 取链，避免重启后重复转存
                 if (t.storedId.isNotEmpty()) {
                     val own = runCatching {
                         provider.getOwnDownloadLinks(
@@ -223,7 +223,6 @@ object TaskStore {
                 val entry = PanFileEntry(
                     fid = t.fid, name = t.name, size = t.size, isDir = false, token = t.token
                 )
-                // getShareDownloadLinks 内部会重新 getStoken，过期也能自愈
                 val link = runCatching { adapter.getShareDownloadLinks(ref, listOf(entry)) }
                     .getOrNull()?.firstOrNull()?.downloadUrl
                 LogStore.i("TaskStore", "分享任务重新取链：${t.name} -> ${if (link.isNullOrEmpty()) "失败" else "成功"}")

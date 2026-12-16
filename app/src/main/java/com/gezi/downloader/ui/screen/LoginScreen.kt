@@ -54,7 +54,7 @@ fun LoginScreen(vm: GeZiViewModel) {
     val space by vm.space.collectAsState()
 
     var activePan by remember { mutableStateOf<PanKind?>(null) }
-    var loginMethod by remember { mutableStateOf(0) } // 0 网页登录 / 1 粘贴 / 2 扫码
+    var loginMethod by remember { mutableStateOf(0) }
     var accountListPan by remember { mutableStateOf<PanKind?>(null) }
 
     LaunchedEffect(Unit) { vm.validateAllAccounts() }
@@ -115,7 +115,6 @@ fun LoginScreen(vm: GeZiViewModel) {
                             onRemove = { account?.let { vm.removeAccount(it) } }
                         )
                     }
-                    // 补齐空位，保证网格对齐
                     repeat(columns - rowKinds.size) {
                         Spacer(Modifier.weight(1f))
                     }
@@ -179,6 +178,9 @@ private fun PanCard(
                 PanKind.Aliyun -> "粘贴 refresh_token"
                 PanKind.Xunlei -> "扫码 / 网页登录（自动抓取）"
                 PanKind.GitHub -> "GitHub 无需登录"
+                PanKind.Direct -> "直链下载无需登录"
+                PanKind.Ftp -> "FTP 下载无需登录"
+                PanKind.Sftp -> "SFTP 下载无需登录"
             }
         )
 
@@ -288,10 +290,12 @@ private fun LoginDialog(
                             "也可粘贴别处导出的 xlrec:… 记录；单独粘贴 a1. 开头的 refresh_token 通常无效——" +
                             "它和浏览器设备号绑定，且用一次就轮换。"
                     PanKind.GitHub -> "GitHub 无需登录，直接到「GitHub」页粘贴仓库或 Release 链接。"
+                    PanKind.Direct -> "直链下载无需登录，直接在「下载 → 直链」粘贴链接即可。"
+                    PanKind.Ftp -> "FTP 下载无需登录，直接在「下载 → 直链」粘贴 ftp:// 地址。"
+                    PanKind.Sftp -> "SFTP 下载无需登录，直接在「下载 → 直链」粘贴 sftp:// 地址。"
                 }
             )
             Spacer(Modifier.height(12.dp))
-            // 粘贴框限高 + 自身滚动：Cookie 动辄几千字符，不限制会把下面的按钮顶出屏幕
             val pasteScroll = rememberScrollState()
             Box(
                 Modifier
@@ -406,7 +410,6 @@ private fun AccountListDialog(vm: GeZiViewModel, kind: PanKind, onDismiss: () ->
 private fun maskId(id: String): String =
     if (id.length <= 4) "" else id.take(3) + "****" + id.takeLast(2)
 
-/** 内嵌网页 / 扫码登录：页面内显示二维码，轮询登录状态，登录成功后自动提取凭证。 */
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
 private fun WebLoginDialog(
@@ -415,52 +418,41 @@ private fun WebLoginDialog(
     onDone: (String) -> Unit,
     onSwitchPaste: () -> Unit
 ) {
-    // 直接进各网盘的 PC 登录页，避免先落在下载推广页/手机版首页
     val homeUrl = when (kind) {
         PanKind.Quark -> "https://pan.quark.cn/"
         PanKind.Uc -> "https://drive.uc.cn/"
         PanKind.Aliyun -> "https://www.alipan.com/sign/in"
         PanKind.Xunlei -> "https://pan.xunlei.com/login"
         PanKind.GitHub -> "https://github.com/"
+        PanKind.Direct -> "https://example.com/"
+        PanKind.Ftp -> "https://example.com/"
+        PanKind.Sftp -> "https://example.com/"
     }
     var cookie by remember { mutableStateOf("") }
     var jsDump by remember { mutableStateOf("") }
-    // 迅雷专用：抓到的 xlrec 记录（含设备号与 captcha），优先级高于通用 dump
     var xlRecord by remember { mutableStateOf("") }
-    // 页面自身的 captcha 令牌（App 后续靠它链式续期，缺了等于没有验证码种子）
     var xlCaptcha by remember { mutableStateOf("") }
     val webRef = remember(kind) { arrayOfNulls<WebView>(1) }
     var loadingText by remember { mutableStateOf("正在加载电脑版登录页…") }
-    // 空白页抢救计数：文档几乎没内容时重载，最后退回手机版 UA 保证能看到登录框
     val retryCount = remember(kind) { intArrayOf(0) }
-    // 空白检查序号：只让最后一次安排的检查生效，避免 SPA 多次 onPageFinished 触发重载风暴
     val checkSeq = remember(kind) { intArrayOf(0) }
-    // 0 = 电脑版；1 = 已退回手机版（部分站点电脑版在真机 WebView 上渲染不出来）
     val mobileMode = remember(kind) { intArrayOf(0) }
-    // 实际使用的桌面 UA（随内核版本生成），重试时复用它
     val uaHolder = remember(kind) { arrayOf(PC_WEB_UA) }
     val credential = remember(kind, cookie, jsDump, xlRecord) {
         if (kind == PanKind.Xunlei && xlRecord.isNotEmpty()) xlRecord
         else extractCredential(kind, cookie, jsDump)
     }
 
-    // 轮询：一旦识别到登录态就自动完成。
-    // 迅雷要额外等 captcha 种子：页面登录后约 1~2 秒才会发第一个 pan 请求并带上它，
-    // 抢在这之前保存会得到"没有验证码"的记录，表现为保存成功但立刻登录态失效。
     LaunchedEffect(credential) {
         val text = credential
         if (!text.isNullOrEmpty() && xunleiRecordReady(kind, text)) onDone(text)
     }
 
-    // 迅雷的令牌只写 localStorage、不触发页面跳转，onPageFinished 之后不会再回调，
-    // 所以必须主动轮询；否则登录成功后还拿着登录前那一份（或根本没有）。
     LaunchedEffect(kind) {
         if (kind != PanKind.Xunlei) return@LaunchedEffect
         while (true) {
             kotlinx.coroutines.delay(1200)
             val w = webRef[0] ?: continue
-            // 页面自己每个 pan 请求都会带一枚 x-captcha-token，这枚是"已注册客户端"的凭证，
-            // App 必须拿它当种子，之后才能链式续出其它接口的 captcha。
             w.evaluateJavascript(JS_XUNLEI_CAPTCHA) { c ->
                 val cap = (c ?: "").trim().trim('"')
                 if (cap.length > 20) xlCaptcha = cap
@@ -471,7 +463,6 @@ private fun WebLoginDialog(
                     val merged = mergeCaptcha(text, xlCaptcha)
                     if (merged != xlRecord) {
                         xlRecord = merged
-                        // 只打"有没有"，不落令牌本体（日志会给用户看）
                         val parts = merged.removePrefix("xlrec:").split("|")
                         com.gezi.downloader.util.LogStore.i(
                             "WebView",
@@ -514,7 +505,6 @@ private fun WebLoginDialog(
                     if (xunleiRecordReady(kind, picked)) {
                         onDone(picked)
                     } else {
-                        // 常见于登录后立刻点「完成」：页面还没发出带 captcha 的请求
                         loadingText = "正在读取验证码种子，请再等一两秒…"
                     }
                 })
@@ -528,14 +518,12 @@ private fun WebLoginDialog(
                             settings.javaScriptEnabled = true
                             settings.domStorageEnabled = true
                             settings.databaseEnabled = true
-                            // 电脑端 UA：版本号跟随真实内核，避免「UA 写着 120、内核其实是 147」的矛盾
                             val realUa = desktopUaFrom(
                                 settings.userAgentString ?: WebSettings.getDefaultUserAgent(ctx)
                             )
                             uaHolder[0] = realUa
                             settings.userAgentString = realUa
                             settings.useWideViewPort = true
-                            // 整页按视口宽缩放：桌面页（980 布局）完整落在手机屏内，不会被裁掉右侧
                             settings.loadWithOverviewMode = true
                             settings.setSupportZoom(true)
                             settings.builtInZoomControls = false
@@ -544,15 +532,11 @@ private fun WebLoginDialog(
                             settings.setSupportMultipleWindows(false)
                             settings.mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
                             settings.cacheMode = WebSettings.LOAD_DEFAULT
-                            // 迅雷与阿里的登录框依赖第三方 Cookie，不开会只渲染出空白页
                             CookieManager.getInstance().setAcceptCookie(true)
                             CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
-                            // 阿里/迅雷的登录态还会写进 localStorage，一并清掉
                             WebStorage.getInstance().deleteAllData()
-                            // 没有 WebChromeClient 时 window.open / 弹窗全部失效，部分登录页会一直空白
                             webChromeClient = object : WebChromeClient() {
                                 override fun onConsoleMessage(msg: android.webkit.ConsoleMessage): Boolean {
-                                    // 网页脚本报错是登录页白屏的常见原因，落进 gezi.log 方便真机排查
                                     com.gezi.downloader.util.LogStore.w(
                                         "WebView",
                                         "[${panShortLabel(kind)}] ${msg.message()} @${msg.sourceId()}:${msg.lineNumber()}"
@@ -563,9 +547,6 @@ private fun WebLoginDialog(
                             webViewClient = object : WebViewClient() {
                                 override fun onPageFinished(view: WebView?, url: String?) {
                                     super.onPageFinished(view, url)
-                                    // 部分网盘页面自带 width=device-width 的视口，会退回手机版排版；
-                                    // 统一按 980 桌面宽度重排，并用屏幕 css 宽算出缩放比例，保证整页不裁切。
-                                    // 已退回手机版时不再注入，让页面按自己的 device-width 渲染。
                                     if (mobileMode[0] == 0) {
                                         val dpi = view?.resources?.displayMetrics?.density ?: 0f
                                         val cssWidth = if (dpi > 0f && view != null) view.width / dpi else 360f
@@ -585,8 +566,6 @@ private fun WebLoginDialog(
                                             }
                                         }
                                     }
-                                    // 页面没有可用内容时延迟检查再挽救：SPA 登录页首屏要几秒才挂载，
-                                    // 过早判断会把它当成空白页反复重载（越刷越白），所以只允许串行、限次检查
                                     val seq = ++checkSeq[0]
                                     view?.postDelayed({
                                         if (seq == checkSeq[0]) {
@@ -617,7 +596,6 @@ private fun WebLoginDialog(
                                                             loadingText = "电脑版页面加载失败，已切换兼容模式…"
                                                             mobileMode[0] = 1
                                                             view.settings.userAgentString = MOBILE_WEB_UA
-                                                            // 桌面模式设过的 40% 初始缩放必须还原，否则手机版会被缩成一小块
                                                             view.setInitialScale(100)
                                                             view.settings.loadWithOverviewMode = true
                                                             view.settings.useWideViewPort = true
@@ -635,7 +613,6 @@ private fun WebLoginDialog(
                                 override fun onPageStarted(view: WebView?, url: String?, favicon: android.graphics.Bitmap?) {
                                     super.onPageStarted(view, url, favicon)
                                     if (retryCount[0] == 0) loadingText = "正在加载电脑版登录页…"
-                                    // 补齐桌面浏览器环境对象：部分网盘前端会检测 window.chrome 才继续挂载
                                     view?.evaluateJavascript(JS_DESKTOP_ENV, null)
                                     if (mobileMode[0] == 0) {
                                         view?.evaluateJavascript(JS_UA_CH_DESKTOP, null)
@@ -645,13 +622,9 @@ private fun WebLoginDialog(
                                     }
                                 }
                             }
-                            // 网页里残留的上次登录态会直接跳进「已登录」页面，导致无法重新登录/换账号。
-                            // 每次打开都先清掉 WebView 的 Cookie 与本地存储（App 自己保存的凭证不受影响），
-                            // 清完再加载登录页，保证一定停在登录界面。
                             val cm = CookieManager.getInstance()
                             cm.removeAllCookies(null)
                             cm.flush()
-                            // 不用 removeAllCookies 的回调加载：回调不触发时页面会永远白着
                             val entryUrl = homeUrl
                             postDelayed({ loadUrl(entryUrl) }, 300L)
                         }
@@ -676,18 +649,9 @@ private fun WebLoginDialog(
     }
 }
 
-/**
- * 读取页面里正在使用的 `x-captcha-token`。
- *
- * 网页每打一次 pan 接口都会带一枚，这枚是「已注册客户端」的种子：
- * App 用它做链式 `captcha/init`（把旧 token 填进 captcha_token 换新的），
- * 之后每个接口再按自己的 action 换专属验证码。缺了它，服务端一律
- * `captcha_invalid: no client info found`——这也是迅雷一直登录不上的最后一环。
- */
 private const val JS_XUNLEI_CAPTCHA =
     "(function(){try{return window.__geziCap||'';}catch(e){return '';}})()"
 
-/** 埋点：把页面里 pan 请求携带的 captcha 记到 window 上（只影响页面内存，不改请求）。 */
 private const val JS_XUNLEI_CAPTCHA_SPY =
     "(function(){if(window.__geziSpy)return;window.__geziSpy=1;" +
         "function rec(u,h){try{u=''+u;if(u.indexOf('api-pan')<0)return;" +
@@ -706,18 +670,6 @@ private const val JS_XUNLEI_CAPTCHA_SPY =
 private const val JS_DUMP =
     "(function(){try{var o={};for(var i=0;i<localStorage.length;i++){var k=localStorage.key(i);o[k]=localStorage.getItem(k);}return JSON.stringify(o);}catch(e){return '{}';}})()"
 
-/**
- * 迅雷登录态抓取（打包成 `xlrec:access|refresh|sub|deviceId|captcha`）。
- *
- * 为什么不能用「把整个 localStorage 转成 JSON 再正则找 token」：
- * 1. 迅雷把令牌放在 `credentials_<clientId>`（多账号时带 `@<sub>` 后缀，sub 在 `current_sub`），
- *    值是被包了好几层的 JSON，正则很容易捞到同页面里别的字符串；
- * 2. **设备号 `deviceid`（`wdi10.<64 hex>`）必须一起拿走** —— 迅雷把令牌和设备绑定，
- *    拿随机 device_id 配网页令牌会被判 `captcha_invalid / device not match`（HTTP 400）；
- *    cookie 里那份 `div101.<32 hex>` 是另一套，用它会「设备不匹配」；
- * 3. `captcha_<aud>` 里的 `x-captcha-token` 有效期内要一起带上，过期则宁可不带。
- * 这三点全部来自桌面版实测，Android 端之前只取了 refresh_token，所以永远卡在换取失败。
- */
 private const val JS_XUNLEI_RECORD =
     "(function(){try{" +
         "var CID='Xqp0kJBXWhwaTpB6';" +
@@ -760,10 +712,6 @@ private const val JS_XUNLEI_RECORD =
         "return 'xlrec:'+[at,rt,sb,dev,cap].join('|');" +
         "}catch(e){return '';}})()"
 
-/**
- * 把页面视口强制成桌面宽度，并显式指定缩放比例（由 Kotlin 按屏幕 CSS 宽算出），
- * 既保持电脑版排版，又让整页完整落在手机屏内（不会右侧被裁掉）。
- */
 private fun desktopViewportJs(width: Int, scale: Float): String {
     val s = "%.3f".format(scale)
     return "(function(){try{" +
@@ -775,17 +723,12 @@ private fun desktopViewportJs(width: Int, scale: Float): String {
         "catch(x){}})()"
 }
 
-/**
- * 判断页面是否真的渲染出来了：
- * 正文太短、且没有任何输入框 / 画布 / 内嵌页时，视为空白页（返回 "0"）。
- */
 private const val JS_PAGE_OK =
     "(function(){try{var b=document.body||{};" +
         "var t=String(b.innerText||'').length;" +
         "var n=document.querySelectorAll('input,canvas,iframe').length;" +
         "return (t<120&&n===0)?'0':'1';}catch(e){return '1';}})()"
 
-/** 空白页诊断：URL、readyState、DOM 规模、浏览器对象、资源数与首段 HTML。 */
 private const val JS_PAGE_DIAG =
     "(function(){try{var dm='na';try{document.domain='xunlei.com';dm='ok';}catch(e){dm='err:'+e.message;}" +
         "return JSON.stringify({" +
@@ -800,17 +743,14 @@ private const val JS_PAGE_DIAG =
         "b:document.body?String(document.body.innerHTML).slice(0,300):''" +
         "});}catch(e){return 'diag-fail:'+e;}})()"
 
-/** 兜底的手机端 UA：电脑版一直空白时用它至少能把登录框显示出来。 */
 private const val MOBILE_WEB_UA =
     "Mozilla/5.0 (Linux; Android 13; Pixel 6) AppleWebKit/537.36 " +
         "(KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36"
 
-/** 网页登录用的电脑端 UA：网盘对手机 UA 常给残缺页面或直接拒绝登录。 */
 private const val PC_WEB_UA =
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 " +
         "(KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
 
-/** 用 WebView 真实内核版本拼一个 Windows 桌面 UA，避免 UA 与 UA-CH 版本对不上被站点风控。 */
 private fun desktopUaFrom(defaultUa: String): String {
     val ver = Regex("Chrome/([0-9]+\\.[0-9]+\\.[0-9]+\\.[0-9]+)").find(defaultUa)
         ?.groupValues?.getOrNull(1)
@@ -819,15 +759,6 @@ private fun desktopUaFrom(defaultUa: String): String {
         "(KHTML, like Gecko) Chrome/$ver Safari/537.36"
 }
 
-/**
- * 把 `navigator.userAgentData` 也伪装成 Windows 桌面。
- *
- * 为什么需要：WebView 110 及以前不暴露 UA-CH，前端只看 UA 字符串就够了；
- * 从 WebView 147 起 `navigator.userAgentData` 可用且**如实报告 Android**，
- * 于是 UA 说 "Windows"、client hints 说 "Android"——迅雷的桌面端页面据此判定
- * 环境不一致，Nuxt 应用直接不挂载，表现就是白屏（DOM 里只剩 svg sprite）。
- * 真机自带浏览器没有这个问题，也正是因为它没被改过 UA。
- */
 private const val JS_UA_CH_DESKTOP =
     "(function(){try{" +
         "var b=[{brand:'Chromium',version:'147'},{brand:'Google Chrome',version:'147'}," +
@@ -842,7 +773,6 @@ private const val JS_UA_CH_DESKTOP =
         "Object.defineProperty(navigator,'maxTouchPoints',{configurable:true,get:function(){return 0;}});" +
         "}catch(e){}})()"
 
-/** 补齐桌面浏览器才有的环境对象，避免前端按「非 Chrome」直接跳过渲染。 */
 private const val JS_DESKTOP_ENV =
     "(function(){try{if(!window.chrome){window.chrome={};}" +
         "var c=window.chrome;if(!c.app){c.app={isInstalled:false};}" +
@@ -850,28 +780,17 @@ private const val JS_DESKTOP_ENV =
         "if(!c.csi){c.csi=function(){return {};};}" +
         "if(!c.loadTimes){c.loadTimes=function(){return {};};}" +
         "}catch(e){}try{Object.defineProperty(navigator,'webdriver',{get:function(){return false;}});}catch(e){}" +
-        // 把页面里未捕获的脚本错误转成 console.error，才能被 onConsoleMessage 收集到日志
         "try{window.addEventListener('error',function(e){" +
         "console.error('PAGEERR '+(e.message||'')+' @'+(e.filename||'')+':'+(e.lineno||0));},true);" +
         "window.addEventListener('unhandledrejection',function(e){" +
         "var r=e.reason;console.error('PROMISEERR '+(r&&(r.stack||r.message)||r));});}catch(e){}})()"
 
-/**
- * 记录是否可以交给上层：迅雷必须已经拿到 captcha 种子（第 5 段），
- * 否则存下来也调不通 pan 接口。
- */
 internal fun xunleiRecordReady(kind: PanKind, record: String): Boolean {
     if (kind != PanKind.Xunlei) return true
     if (!record.startsWith("xlrec:")) return true
     return record.removePrefix("xlrec:").split("|").getOrNull(4).orEmpty().isNotEmpty()
 }
 
-/**
- * 把页面实测到的 captcha 令牌塞进记录，并把设备号收敛成接口要的 32 位 hex。
- *
- * 网页里的 `deviceid` 是 `wdi10.<64 位>`，而 captcha/init 与 pan 接口只认前 32 位；
- * 不转换就会得到 `captcha_invalid: no client info found`（看着像验证码错，其实是设备号格式错）。
- */
 internal fun mergeCaptcha(record: String, captcha: String): String {
     if (!record.startsWith("xlrec:")) return record
     val parts = record.removePrefix("xlrec:").split("|").toMutableList()
@@ -881,7 +800,6 @@ internal fun mergeCaptcha(record: String, captcha: String): String {
     return "xlrec:" + parts.joinToString("|")
 }
 
-/** 从 Cookie + localStorage 里提取该网盘可用的凭证。 */
 private fun extractCredential(kind: PanKind, cookie: String, dump: String): String? {
     val src = dump + " " + cookie
     return when (kind) {
@@ -891,12 +809,14 @@ private fun extractCredential(kind: PanKind, cookie: String, dump: String): Stri
         PanKind.Aliyun ->
             Regex("\"refresh_token\"\\s*:\\s*\"([^\"]+)\"").find(src)?.groupValues?.getOrNull(1)
 
-        // 记录里用 | 分隔五个字段，字符集必须包含竖线，否则会被截成半个记录
         PanKind.Xunlei ->
             Regex("xlrec:[A-Za-z0-9+/=_\\-.|]+").find(src)?.value
                 ?: Regex("eyJ[A-Za-z0-9_\\-]+\\.[A-Za-z0-9_\\-]+\\.[A-Za-z0-9_\\-]+").find(src)?.value
 
         PanKind.GitHub -> null
+        PanKind.Direct -> null
+        PanKind.Ftp -> null
+        PanKind.Sftp -> null
     }
 }
 

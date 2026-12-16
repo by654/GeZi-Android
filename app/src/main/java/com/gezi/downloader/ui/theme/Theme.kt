@@ -16,44 +16,31 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
-/**
- * 设计令牌，逐项对齐原版 WPF 的 Colors.Light.xaml / Colors.Dark.xaml。
- * 键名沿用原版的语义命名，方便两边对照维护。
- */
 @Immutable
 data class GeZiColors(
-    // 背景 / 表面
     val appBg: Color,
     val surface: Color,
     val surfaceAlt: Color,
     val surfaceSunken: Color,
     val dialogBg: Color,
-    // 实心主按钮（主题安全的一对）
     val solidBtnBg: Color,
     val solidBtnFg: Color,
-    // 主色
     val primary: Color,
     val primaryLight: Color,
     val primarySoft: Color,
-    // 语义色
     val success: Color,
     val warning: Color,
     val warningLight: Color,
     val danger: Color,
     val dangerLight: Color,
-    // 文字
     val textPrimary: Color,
     val textSecondary: Color,
     val textTertiary: Color,
     val textOnPrimary: Color,
-    // 描边
     val border: Color,
     val borderStrong: Color,
-    // 遮罩
     val overlay: Color,
-    // 头像散列底色
     val avatarTints: List<Color>,
-    // 容量色阶
     val capacityLow: Color,
     val capacityMid: Color,
     val capacityHigh: Color,
@@ -128,7 +115,6 @@ val DarkGeZiColors = GeZiColors(
 
 val LocalGeZiColors = staticCompositionLocalOf { LightGeZiColors }
 
-/** 全局尺寸规范（原版：8px 栅格，卡片 12 / 按钮 8 / 输入框 10 / 徽章 6 / 导航项 8）。 */
 object GeZiDimen {
     val pagePadding = 24.dp
     val pagePaddingCompact = 16.dp
@@ -148,32 +134,26 @@ object GeZiDimen {
     val rowMinHeight = 44.dp
 }
 
-/** 原版 AppFontFamily = Microsoft YaHei UI；安卓用系统默认无衬线。 */
 val AppFontFamily: FontFamily = FontFamily.Default
 val MonoFontFamily: FontFamily = FontFamily.Monospace
 
 val GeZiTypography = Typography(
-    // PageTitleText：20 / SemiBold
     titleLarge = TextStyle(
         fontFamily = AppFontFamily, fontSize = 20.sp,
         fontWeight = FontWeight.SemiBold, lineHeight = 28.sp
     ),
-    // CardTitleText：14 / SemiBold
     titleSmall = TextStyle(
         fontFamily = AppFontFamily, fontSize = 14.sp,
         fontWeight = FontWeight.SemiBold, lineHeight = 20.sp
     ),
-    // BodyText：13 / Regular
     bodyMedium = TextStyle(
         fontFamily = AppFontFamily, fontSize = 13.sp,
         fontWeight = FontWeight.Normal, lineHeight = 19.sp
     ),
-    // SecondaryText：12 / 次要
     bodySmall = TextStyle(
         fontFamily = AppFontFamily, fontSize = 12.sp,
         fontWeight = FontWeight.Normal, lineHeight = 17.sp
     ),
-    // TertiaryText：12 / 弱化
     labelSmall = TextStyle(
         fontFamily = AppFontFamily, fontSize = 12.sp,
         fontWeight = FontWeight.Normal, lineHeight = 17.sp
@@ -225,6 +205,5 @@ fun GeZiTheme(
     }
 }
 
-/** 便捷访问当前颜色令牌。 */
 val geziColors: GeZiColors
     @Composable get() = LocalGeZiColors.current

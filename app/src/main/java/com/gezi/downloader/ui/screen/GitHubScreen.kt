@@ -21,6 +21,9 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -28,6 +31,7 @@ import androidx.compose.ui.unit.sp
 import com.gezi.downloader.github.GitHubAsset
 import com.gezi.downloader.github.GitHubCenter
 import com.gezi.downloader.github.GitHubRelease
+import com.gezi.downloader.github.GitHubRepo
 import com.gezi.downloader.github.MirrorNode
 import com.gezi.downloader.ui.GeZiViewModel
 import com.gezi.downloader.ui.GitHubUiState
@@ -35,18 +39,15 @@ import com.gezi.downloader.ui.component.*
 import com.gezi.downloader.ui.theme.GeZiDimen
 import com.gezi.downloader.ui.theme.geziColors
 
-/**
- * GitHub 下载页。
- *
- * 三块：链接输入 → 仓库/版本/附件 → 下载。
- * 顶部那条「节点」小字是这套功能的核心信息：到底走的是哪个加速节点、多少毫秒，
- * 用户据此判断慢是网络问题还是节点问题。
- */
 @Composable
 fun GitHubScreen(vm: GeZiViewModel) {
     val st by vm.gitHub.collectAsState()
     val colors = geziColors
     var showSettings by remember { mutableStateOf(false) }
+    var searchQuery by remember { mutableStateOf("") }
+    val searchResults by vm.gitHubSearchResults.collectAsState()
+    val searching by vm.gitHubSearching.collectAsState()
+    val searchError by vm.gitHubSearchError.collectAsState()
 
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val compact = maxWidth < 560.dp
@@ -83,6 +84,30 @@ fun GitHubScreen(vm: GeZiViewModel) {
             Spacer(Modifier.height(8.dp))
             NodeBar(st, vm)
 
+            Spacer(Modifier.height(8.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                AppTextField(
+                    value = searchQuery,
+                    onValueChange = { searchQuery = it },
+                    modifier = Modifier.weight(1f),
+                    placeholder = "搜索仓库，如 okhttp / v2ray / 关键词"
+                )
+                Spacer(Modifier.width(8.dp))
+                SolidButton(
+                    text = if (searching) "搜索中…" else "搜索",
+                    onClick = { vm.searchGitHubRepos(searchQuery) },
+                    enabled = !searching && searchQuery.isNotBlank()
+                )
+                if (searchResults.isNotEmpty() || searchError.isNotEmpty()) {
+                    Spacer(Modifier.width(6.dp))
+                    GhostButton("清除", { vm.clearGitHubSearch() })
+                }
+            }
+            if (searchError.isNotEmpty()) {
+                Spacer(Modifier.height(6.dp))
+                Text(searchError, color = colors.danger, fontSize = 12.sp)
+            }
+
             if (st.error.isNotEmpty()) {
                 Spacer(Modifier.height(8.dp))
                 Text(st.error, color = colors.danger, fontSize = 12.sp)
@@ -90,6 +115,10 @@ fun GitHubScreen(vm: GeZiViewModel) {
 
             Spacer(Modifier.height(12.dp))
             Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
+                if (searchResults.isNotEmpty()) {
+                    SearchResultList(searchResults, vm)
+                    Spacer(Modifier.height(12.dp))
+                }
                 val board = st.board
                 when {
                     board == null -> {
@@ -111,6 +140,8 @@ fun GitHubScreen(vm: GeZiViewModel) {
 
                     else -> {
                         RepoCard(st)
+                        Spacer(Modifier.height(6.dp))
+                        SubscribeButton(st, vm)
                         Spacer(Modifier.height(12.dp))
                         if (board.emptyReleases) {
                             TipCard("这个仓库没有发布 Release。如果只想要源码，可直接粘贴 archive 链接。")
@@ -136,7 +167,6 @@ fun GitHubScreen(vm: GeZiViewModel) {
     }
 }
 
-/** 节点状态条：一句话说明现在走哪条链路，右侧可测速。 */
 @Composable
 private fun NodeBar(st: GitHubUiState, vm: GeZiViewModel) {
     val colors = geziColors
@@ -205,7 +235,6 @@ private fun RepoCard(st: GitHubUiState) {
     }
 }
 
-/** 版本横条：最近若干个 Release，点击切换。 */
 @Composable
 private fun ReleaseStrip(st: GitHubUiState, vm: GeZiViewModel) {
     val releases = st.board?.releases.orEmpty()
@@ -254,7 +283,6 @@ private fun ReleaseChip(rel: GitHubRelease, selected: Boolean, onClick: () -> Un
     }
 }
 
-/** 附件列表 + 底部下载条。 */
 @Composable
 private fun AssetCard(st: GitHubUiState, vm: GeZiViewModel) {
     val colors = geziColors
@@ -266,6 +294,16 @@ private fun AssetCard(st: GitHubUiState, vm: GeZiViewModel) {
             GhostButton("全选", { vm.selectAllGitHubAssets() })
             Spacer(Modifier.width(2.dp))
             GhostButton("清空", { vm.clearGitHubSelection() })
+        }
+
+        val rel = st.board?.release
+        if (rel != null && rel.publishedAt.isNotEmpty()) {
+            Text(
+                "发布于 ${rel.publishedAt.take(10)}" + if (rel.prerelease) " · 预发布" else "",
+                fontSize = 10.5.sp,
+                color = if (rel.prerelease) colors.warning else colors.textTertiary
+            )
+            Spacer(Modifier.height(4.dp))
         }
 
         if (assets.isEmpty()) {
@@ -303,6 +341,8 @@ private fun AssetCard(st: GitHubUiState, vm: GeZiViewModel) {
                 else "已选 ${chosen.size} 个 · ${formatSize(total)}",
                 Modifier.weight(1f)
             )
+            GhostButton("复制直链", { vm.copyGitHubSelectedLinks() })
+            Spacer(Modifier.width(4.dp))
             SolidButton(
                 text = if (st.downloading) "处理中…" else "下载",
                 onClick = { vm.downloadGitHubSelected() },
@@ -362,6 +402,10 @@ private fun AssetRow(
                     Spacer(Modifier.width(6.dp))
                     MonoText(asset.abi, size = 10, color = colors.textTertiary)
                 }
+                if (asset.downloadCount > 0) {
+                    Spacer(Modifier.width(6.dp))
+                    MonoText("↓${asset.downloadCount}", size = 10, color = colors.textTertiary)
+                }
                 if (asset.phoneNoise) {
                     Spacer(Modifier.width(6.dp))
                     Text("与手机无关", fontSize = 10.sp, color = colors.warning)
@@ -376,7 +420,6 @@ private fun AssetRow(
     }
 }
 
-/** 单文件模式（raw / archive / 直链）。 */
 @Composable
 private fun SingleCard(st: GitHubUiState, vm: GeZiViewModel) {
     val single = st.board?.single ?: return
@@ -419,22 +462,74 @@ private fun SingleCard(st: GitHubUiState, vm: GeZiViewModel) {
 private fun ReleaseNotes(body: String) {
     val colors = geziColors
     var expanded by remember { mutableStateOf(false) }
+    val lines = remember(body) {
+        body.trim().lines().map { it.trim() }.filter { it.isNotEmpty() }
+    }
     GeZiCard(Modifier.fillMaxWidth()) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             SectionHeader("更新说明", Modifier.weight(1f))
             GhostButton(if (expanded) "收起" else "展开", { expanded = !expanded })
         }
-        Text(
-            body.trim(),
-            fontSize = 12.sp,
-            color = colors.textSecondary,
-            maxLines = if (expanded) Int.MAX_VALUE else 4,
-            overflow = TextOverflow.Ellipsis
-        )
+        Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+            val shown = if (expanded) lines else lines.take(5)
+            shown.forEach { line ->
+                when {
+                    line.startsWith("#") -> Text(
+                        inlineMd(line.trimStart('#').trim()),
+                        fontSize = if (line.startsWith("##")) 12.5.sp else 13.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = colors.textPrimary
+                    )
+                    line.startsWith("- ") || line.startsWith("* ") -> Row {
+                        Text("• ", fontSize = 12.sp, color = colors.textTertiary)
+                        Text(
+                            inlineMd(line.substring(2)),
+                            fontSize = 12.sp, color = colors.textSecondary
+                        )
+                    }
+                    else -> Text(
+                        inlineMd(line),
+                        fontSize = 12.sp, color = colors.textSecondary
+                    )
+                }
+            }
+        }
     }
 }
 
-/** GitHub 设置：Token、加速开关、节点列表与测速结果。 */
+private fun inlineMd(raw: String): AnnotatedString {
+    val s = raw
+        .replace(Regex("\\[([^\\]]+)\\]\\([^)]*\\)"), "$1")
+        .replace(Regex("^>\\s*"), "")
+    val sb = AnnotatedString.Builder()
+    var i = 0
+    while (i < s.length) {
+        if (s.startsWith("**", i)) {
+            val end = s.indexOf("**", i + 2)
+            if (end > 0) {
+                sb.pushStyle(SpanStyle(fontWeight = FontWeight.Bold))
+                sb.append(s.substring(i + 2, end))
+                sb.pop()
+                i = end + 2
+                continue
+            }
+        }
+        if (s[i] == '`') {
+            val end = s.indexOf('`', i + 1)
+            if (end > 0) {
+                sb.pushStyle(SpanStyle(fontWeight = FontWeight.Medium))
+                sb.append(s.substring(i + 1, end))
+                sb.pop()
+                i = end + 1
+                continue
+            }
+        }
+        sb.append(s[i])
+        i++
+    }
+    return sb.toAnnotatedString()
+}
+
 @Composable
 private fun GitHubSettingsDialog(
     st: GitHubUiState,
@@ -560,4 +655,65 @@ private fun NodeRow(
             GhostButton("删除", onRemove)
         }
     }
+}
+
+@Composable
+private fun SearchResultList(repos: List<GitHubRepo>, vm: GeZiViewModel) {
+    val colors = geziColors
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text(
+            "搜索结果（${repos.size}）", fontSize = 12.5.sp,
+            fontWeight = FontWeight.SemiBold, color = colors.textSecondary
+        )
+        repos.forEach { repo ->
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(colors.surface)
+                    .clickable { vm.openGitHubRepo(repo.fullName) }
+                    .padding(12.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text(
+                        repo.fullName, fontSize = 13.sp, fontWeight = FontWeight.Medium,
+                        color = colors.textPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis
+                    )
+                    if (repo.description.isNotBlank()) {
+                        Text(
+                            repo.description, fontSize = 11.5.sp, color = colors.textTertiary,
+                            maxLines = 2, overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        MonoText("★ ${repo.stars}", size = 10, color = colors.textTertiary)
+                        Spacer(Modifier.width(10.dp))
+                        MonoText("Fork ${repo.forks}", size = 10, color = colors.textTertiary)
+                        if (repo.archived) {
+                            Spacer(Modifier.width(10.dp))
+                            MonoText("已归档", size = 10, color = colors.danger)
+                        }
+                    }
+                }
+                Spacer(Modifier.width(8.dp))
+                Icon(
+                    Icons.Filled.Download, contentDescription = "选择该仓库",
+                    tint = colors.textSecondary, modifier = Modifier.size(18.dp)
+                )
+            }
+        }
+    }
+}
+
+
+@Composable
+private fun SubscribeButton(st: GitHubUiState, vm: GeZiViewModel) {
+    val full = st.board?.repo?.fullName ?: return
+    val subs by vm.subscribed.collectAsState()
+    val subscribed = full in subs
+    GhostButton(
+        if (subscribed) "已订阅 $full（点击取消）" else "订阅当前仓库",
+        { vm.toggleSubscribe(full) }
+    )
 }

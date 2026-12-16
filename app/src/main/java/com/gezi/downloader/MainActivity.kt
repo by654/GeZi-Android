@@ -8,7 +8,7 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
-import androidx.activity.ComponentActivity
+import androidx.fragment.app.FragmentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -32,12 +32,17 @@ import com.gezi.downloader.download.DownloadState
 import com.gezi.downloader.ui.GeZiViewModel
 import com.gezi.downloader.ui.screen.GeZiRoot
 import com.gezi.downloader.ui.theme.GeZiTheme
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import java.io.File
 
-class MainActivity : ComponentActivity() {
+class MainActivity : FragmentActivity() {
+    private val sharedText = androidx.compose.runtime.mutableStateOf<String?>(null)
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        handleShare(intent)
 
         setContent {
             val vm: GeZiViewModel = viewModel()
@@ -49,7 +54,6 @@ class MainActivity : ComponentActivity() {
                 else -> systemDark
             }
 
-            // 通知权限（Android 13+），用于后台下载通知
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                 val launcher = rememberLauncherForActivityResult(
                     ActivityResultContracts.RequestPermission()
@@ -66,29 +70,55 @@ class MainActivity : ComponentActivity() {
 
             GeZiTheme(darkTheme = dark) {
                 GeZiRoot(vm, intent?.getStringExtra("page"))
+
+            val shared = sharedText.value
+            LaunchedEffect(shared) {
+                if (!shared.isNullOrBlank()) {
+                    if (shared.contains("github.com", ignoreCase = true)) {
+                        vm.setGitHubInput(shared.trim())
+                        vm.parseGitHub()
+                        vm.toast("已接收 GitHub 链接，请到 GitHub 页查看")
+                    } else {
+                        vm.setInput(shared)
+                        vm.parseShare()
+                        vm.toast("已接收分享链接")
+                    }
+                    sharedText.value = null
+                }
+            }
             }
 
-            // 状态栏/导航栏图标明暗跟随应用主题：
-            // 应用内可以强制浅色/深色，而系统栏图标默认跟系统走，不覆盖就会出现「浅色标题栏配浅色图标」看不清
             LaunchedEffect(dark) {
                 val controller = androidx.core.view.WindowCompat.getInsetsController(window, window.decorView)
                 controller.isAppearanceLightStatusBars = !dark
                 controller.isAppearanceLightNavigationBars = !dark
             }
 
-            // 后台下载：有进行中的任务时拉起前台服务
-            val tasks by vm.downloads.collectAsState()
+            val running by vm.runningCount.collectAsState()
+            val paused by vm.pausedCount.collectAsState()
+            val completed by vm.completedCount.collectAsState()
+            val totalTasks by vm.taskTotalCount.collectAsState()
+            val bgDownload by vm.backgroundDownload.collectAsState()
+            val notifSummary by vm.notificationSummary.collectAsState()
             val ctx = LocalContext.current
-            LaunchedEffect(tasks) {
-                val running = tasks.count { it.progress.state == DownloadState.Running }
-                if (running > 0 && vm.settingsStore.backgroundDownload) {
+            LaunchedEffect(running, bgDownload) {
+                if (running > 0 && bgDownload) {
                     DownloadService.start(ctx, "$running 个任务正在下载")
                 } else {
                     DownloadService.stop(ctx)
                 }
             }
+            LaunchedEffect(notifSummary, running, bgDownload) {
+                if (running > 0 && bgDownload && notifSummary.isNotEmpty()) {
+                    DownloadService.update(ctx, notifSummary)
+                }
+            }
+            LaunchedEffect(totalTasks, running, paused, completed) {
+                withContext(Dispatchers.IO) {
+                    com.gezi.downloader.widget.GeZiWidgetProvider.refreshAll(ctx)
+                }
+            }
 
-            // 剪贴板自动解析：回到前台时检查
             val owner = LocalLifecycleOwner.current
             DisposableEffect(owner) {
                 val observer = LifecycleEventObserver { _, event ->
@@ -108,6 +138,19 @@ class MainActivity : ComponentActivity() {
             }
         }
     }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleShare(intent)
+    }
+
+    private fun handleShare(intent: Intent?) {
+        if (intent?.action == Intent.ACTION_SEND) {
+            val t = intent.getStringExtra(Intent.EXTRA_TEXT)
+            if (!t.isNullOrBlank()) sharedText.value = t
+        }
+    }
 }
 
 private fun looksLikeShare(text: String): Boolean =
@@ -116,7 +159,6 @@ private fun looksLikeShare(text: String): Boolean =
         text.contains("pan.xunlei.com") || text.startsWith("夸克网盘") ||
         text.contains("pan.quark")
 
-/** 弹出系统「打开方式」列表，让用户自己选播放器/阅读器，而不是固定用猜出来的 MIME 直接打开。 */
 fun openLocalFileWithChooser(context: Context, path: String) {
     if (path.isEmpty()) return
     val file = File(path)
@@ -137,7 +179,6 @@ fun openLocalFileWithChooser(context: Context, path: String) {
     }
 }
 
-/** 用系统播放器打开已下载文件（边下边播）。 */
 fun openLocalFile(context: Context, path: String) {
     if (path.isEmpty()) return
     val file = File(path)
@@ -155,7 +196,7 @@ fun openLocalFile(context: Context, path: String) {
     }
 }
 
-private fun guessMime(name: String): String = when (name.substringAfterLast('.', "").lowercase()) {
+fun guessMime(name: String): String = when (name.substringAfterLast('.', "").lowercase()) {
     "mp4" -> "video/mp4"
     "mkv" -> "video/x-matroska"
     "avi" -> "video/x-msvideo"
@@ -169,7 +210,6 @@ private fun guessMime(name: String): String = when (name.substringAfterLast('.',
     else -> "*/*"
 }
 
-/** 打开下载目录（系统文件管理器）；不支持时提示路径。 */
 fun openDownloadDir(context: Context, dir: String) {
     try {
         val uri = androidx.core.content.FileProvider.getUriForFile(
@@ -185,8 +225,7 @@ fun openDownloadDir(context: Context, dir: String) {
     }
 }
 
-/** 用系统分享发送文件（诊断包、账号导出）。 */
-fun shareFile(context: Context, path: String, mime: String = "application/octet-stream") {
+fun shareFile(context: Context, path: String, mime: String = "") {
     val file = File(path)
     if (!file.exists()) {
         android.widget.Toast.makeText(context, "文件不存在", android.widget.Toast.LENGTH_SHORT).show()
@@ -197,19 +236,56 @@ fun shareFile(context: Context, path: String, mime: String = "application/octet-
             context, "${context.packageName}.fileprovider", file
         )
         val intent = Intent(Intent.ACTION_SEND).apply {
-            type = mime
+            type = mime.ifEmpty { guessMime(file.name) }
             putExtra(Intent.EXTRA_STREAM, uri)
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
         context.startActivity(
-            Intent.createChooser(intent, "分享文件").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            Intent.createChooser(intent, "分享文件").apply {
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
         )
     } catch (_: Exception) {
         android.widget.Toast.makeText(context, "分享失败", android.widget.Toast.LENGTH_SHORT).show()
     }
 }
 
-/** 是否已授予「所有文件访问」权限（Android 11+ 写公共目录需要）。 */
+fun shareFiles(context: Context, paths: List<String>, mime: String = "") {
+    val files = paths.mapNotNull { runCatching { File(it) }.getOrNull() }
+        .filter { it.exists() && it.isFile }
+    if (files.isEmpty()) {
+        android.widget.Toast.makeText(context, "没有可分享的文件", android.widget.Toast.LENGTH_SHORT).show()
+        return
+    }
+    try {
+        val uris = ArrayList<Uri>()
+        files.forEach { f ->
+            uris.add(
+                androidx.core.content.FileProvider.getUriForFile(
+                    context, "${context.packageName}.fileprovider", f
+                )
+            )
+        }
+        val intent = Intent(Intent.ACTION_SEND_MULTIPLE).apply {
+            type = mime.ifEmpty {
+                val types = files.map { guessMime(it.name) }.distinct()
+                if (types.size == 1) types[0] else "*/*"
+            }
+            putParcelableArrayListExtra(Intent.EXTRA_STREAM, uris)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        context.startActivity(
+            Intent.createChooser(intent, "分享 ${files.size} 个文件").apply {
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+        )
+    } catch (_: Exception) {
+        android.widget.Toast.makeText(context, "分享失败", android.widget.Toast.LENGTH_SHORT).show()
+    }
+}
+
 fun hasAllFilesAccess(): Boolean =
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
         android.os.Environment.isExternalStorageManager()
@@ -234,7 +310,6 @@ fun requestAllFilesAccess(context: Context) {
     }
 }
 
-/** 浏览器打开链接。 */
 fun openUrl(context: Context, url: String) {
     if (url.isEmpty()) return
     try {

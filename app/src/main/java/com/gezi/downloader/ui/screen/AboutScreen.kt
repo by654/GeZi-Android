@@ -31,7 +31,7 @@ import com.gezi.downloader.ui.theme.geziColors
 fun AboutScreen(vm: GeZiViewModel) {
     val colors = geziColors
     val accounts by vm.accounts.collectAsState()
-    val tasks by vm.downloads.collectAsState()
+    val taskTotal by vm.taskTotalCount.collectAsState()
     val status by vm.updateStatus.collectAsState()
     val checking by vm.checkingUpdate.collectAsState()
     val updateInfo by vm.updateInfo.collectAsState()
@@ -47,7 +47,6 @@ fun AboutScreen(vm: GeZiViewModel) {
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = pad, vertical = pad)
         ) {
-            // 品牌区：标题与版本号独占一行，按钮单独一行右对齐，窄屏下不会互相挤压
             GeZiCard(Modifier.fillMaxWidth(), padding = 20.dp) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Box(
@@ -73,7 +72,6 @@ fun AboutScreen(vm: GeZiViewModel) {
                                     .background(colors.surfaceSunken)
                                     .padding(horizontal = 7.dp, vertical = 2.dp)
                             ) {
-                                // 单行不换行：宽度不够时版本号会被挤成竖排
                                 Text(
                                     "v${BuildConfig.VERSION_NAME}", fontSize = 11.sp, color = colors.textSecondary,
                                     maxLines = 1, softWrap = false
@@ -95,7 +93,6 @@ fun AboutScreen(vm: GeZiViewModel) {
                         icon = Icons.Filled.Refresh
                     )
                 }
-                // 状态文字单独一行：塞在右侧列里会把品牌区和按钮一起挤扁（竖屏尤其明显）
                 if (status.isNotEmpty()) {
                     Spacer(Modifier.height(8.dp))
                     TertiaryText(status)
@@ -104,13 +101,12 @@ fun AboutScreen(vm: GeZiViewModel) {
 
             Spacer(Modifier.height(12.dp))
 
-            // 数据条
             GeZiCard(Modifier.fillMaxWidth(), padding = 16.dp) {
                 Row(Modifier.fillMaxWidth()) {
                     StatItem("版本", BuildConfig.VERSION_NAME, Modifier.weight(1f))
                     StatItem("支持网盘", "4 家", Modifier.weight(1f))
                     StatItem("已登录", "${accounts.size} 个", Modifier.weight(1f))
-                    StatItem("任务", "${tasks.size} 个", Modifier.weight(1f))
+                    StatItem("任务", "$taskTotal 个", Modifier.weight(1f))
                 }
             }
 

@@ -3,11 +3,6 @@ package com.gezi.downloader.core
 import org.json.JSONArray
 import org.json.JSONObject
 
-/**
- * 各网盘 JSON 响应的通用取值工具。
- * 网盘接口字段类型经常不一致（size 有时是数字、有时是字符串），
- * 这里全部做「宽容取值」：取不到就返回 null/0，绝不抛异常。
- */
 object JsonUtil {
 
     fun parse(text: String?): Any? {
@@ -74,7 +69,6 @@ object JsonUtil {
         }
     }
 
-    /** 把对象序列化成 JSON 字符串。 */
     fun stringify(o: Any?): String {
         return when (o) {
             is JSONObject -> o.toString()

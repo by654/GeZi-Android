@@ -4,11 +4,6 @@ import android.content.Context
 import com.gezi.downloader.AppContext
 import com.gezi.downloader.core.PanKind
 
-/**
- * 旧版安卓应用的账号迁移。
- * 旧版把夸克/UC 的 Cookie 存在 gezi_settings 的 cookie / uc_cookie 键里，
- * 新版改为加密账号表，这里做一次无缝接管，避免用户重新登录。
- */
 object LegacyMigration {
     fun run(context: Context) {
         try {

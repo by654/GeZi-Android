@@ -11,12 +11,16 @@ import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Cloud
+import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.FormatListBulleted
+import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Settings
@@ -33,7 +37,14 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalLifecycleOwner
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.compose.ui.zIndex
+import com.gezi.downloader.AppContext
 import com.gezi.downloader.core.PanKind
 import com.gezi.downloader.download.DownloadState
 import com.gezi.downloader.ui.GeZiViewModel
@@ -43,11 +54,12 @@ import com.gezi.downloader.ui.theme.geziColors
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
-/** 侧栏导航项，顺序与原版一致：下载 / 任务 / 设置 / 登录 / 关于。 */
 enum class NavPage(val label: String, val icon: ImageVector) {
     Download("下载", Icons.Filled.Download),
     Tasks("任务", Icons.Filled.FormatListBulleted),
     GitHub("GitHub", Icons.Filled.Cloud),
+    Browser("浏览器", Icons.Filled.Language),
+    Files("文件", Icons.Filled.Folder),
     Settings("设置", Icons.Filled.Settings),
     Login("登录", Icons.Filled.Person),
     About("关于", Icons.Filled.Info)
@@ -60,6 +72,8 @@ fun GeZiRoot(vm: GeZiViewModel, initialPage: String? = null) {
             when (initialPage?.lowercase()) {
                 "tasks" -> NavPage.Tasks
                 "github" -> NavPage.GitHub
+                "browser" -> NavPage.Browser
+                "files" -> NavPage.Files
                 "settings" -> NavPage.Settings
                 "login" -> NavPage.Login
                 "about" -> NavPage.About
@@ -70,10 +84,36 @@ fun GeZiRoot(vm: GeZiViewModel, initialPage: String? = null) {
     val drawerState = rememberDrawerState(DrawerValue.Closed)
     val scope = rememberCoroutineScope()
     val colors = geziColors
+    val clipboard = LocalClipboardManager.current
+
+    var unlocked by remember { mutableStateOf(!AppContext.settingsStore.hasAppPin()) }
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_STOP) {
+                if (AppContext.settingsStore.hasAppPin() && AppContext.settingsStore.relockOnBackground) {
+                    unlocked = false
+                }
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+    if (!unlocked) {
+        AppLockScreen { unlocked = true }
+        return
+    }
 
     val message by vm.message.collectAsState()
 
-    // 强制更新命中后，整个应用只保留更新入口；原下载任务仍在后台照常跑。
+    val browserRequest by vm.browserRequest.collectAsState()
+    LaunchedEffect(browserRequest) {
+        if (browserRequest) {
+            page = NavPage.Browser
+            vm.consumeBrowserRequest()
+        }
+    }
+
     val forceUpdate by vm.forceUpdate.collectAsState()
     val force = forceUpdate
     if (force != null) {
@@ -84,9 +124,10 @@ fun GeZiRoot(vm: GeZiViewModel, initialPage: String? = null) {
     BoxWithConstraints(Modifier.fillMaxSize().background(colors.appBg)) {
         val wide = maxWidth >= 720.dp
         if (wide) {
-            // 顶部/底部预留系统安全区：edge-to-edge 下状态栏、导航栏会盖住标题栏和最后一行
             Row(Modifier.fillMaxSize().systemBarsPadding()) {
-                Sidebar(vm, page) { page = it }
+                Box(Modifier.zIndex(4f)) {
+                    Sidebar(vm, page) { page = it }
+                }
                 Box(Modifier.width(1.dp).fillMaxHeight().background(colors.border))
                 Box(Modifier.weight(1f).fillMaxHeight()) {
                     PageContent(vm, page)
@@ -110,11 +151,11 @@ fun GeZiRoot(vm: GeZiViewModel, initialPage: String? = null) {
                 }
             ) {
                 Column(Modifier.fillMaxSize().systemBarsPadding()) {
-                    // 紧凑模式顶栏
                     Row(
                         Modifier
                             .fillMaxWidth()
                             .height(56.dp)
+                            .zIndex(4f)
                             .background(colors.surface)
                             .padding(horizontal = 8.dp),
                         verticalAlignment = Alignment.CenterVertically
@@ -136,7 +177,6 @@ fun GeZiRoot(vm: GeZiViewModel, initialPage: String? = null) {
             }
         }
 
-        // 轻提示（原版灵动岛气泡的等价实现）
         if (message.isNotEmpty()) {
             LaunchedEffect(message) {
                 delay(2600)
@@ -150,6 +190,10 @@ fun GeZiRoot(vm: GeZiViewModel, initialPage: String? = null) {
                     .widthIn(max = 420.dp)
                     .clip(RoundedCornerShape(10.dp))
                     .background(colors.textPrimary.copy(alpha = 0.92f))
+                    .clickable {
+                        clipboard.setText(AnnotatedString(message))
+                        vm.toast("已复制提示文字")
+                    }
                     .padding(horizontal = 16.dp, vertical = 10.dp)
             ) {
                 Text(message, color = colors.surface, fontSize = 13.sp)
@@ -160,7 +204,10 @@ fun GeZiRoot(vm: GeZiViewModel, initialPage: String? = null) {
 
 @Composable
 private fun PageContent(vm: GeZiViewModel, page: NavPage) {
-    // 页面切换：淡入 + 轻微横向位移，避免整页瞬切
+    if (page == NavPage.Browser) {
+        BrowserScreen(vm)
+        return
+    }
     AnimatedContent(
         targetState = page,
         transitionSpec = {
@@ -173,9 +220,11 @@ private fun PageContent(vm: GeZiViewModel, page: NavPage) {
             NavPage.Download -> DownloadScreen(vm)
             NavPage.Tasks -> TasksScreen(vm)
             NavPage.GitHub -> GitHubScreen(vm)
+            NavPage.Files -> FilesScreen(vm)
             NavPage.Settings -> SettingsScreen(vm)
             NavPage.Login -> LoginScreen(vm)
             NavPage.About -> AboutScreen(vm)
+            NavPage.Browser -> Box(Modifier.fillMaxSize())
         }
     }
 }
@@ -185,9 +234,8 @@ private fun Sidebar(vm: GeZiViewModel, current: NavPage, onSelect: (NavPage) -> 
     val colors = geziColors
     val accounts by vm.accounts.collectAsState()
     val space by vm.space.collectAsState()
-    val tasks by vm.downloads.collectAsState()
+    val runningCount by vm.runningCount.collectAsState()
 
-    // 同一网盘可能有多个账号档案，侧栏只显示每个网盘当前使用的那一个。
     val shownAccounts = remember(accounts) {
         PanKind.driveKinds.mapNotNull { k -> accounts.firstOrNull { it.kind == k } }
     }
@@ -196,84 +244,114 @@ private fun Sidebar(vm: GeZiViewModel, current: NavPage, onSelect: (NavPage) -> 
         shownAccounts.forEach { vm.loadSpace(it.kind) }
     }
 
-    Column(
+    val scrollState = rememberScrollState()
+
+    BoxWithConstraints(
         Modifier
             .width(GeZiDimen.sidebarWidth)
             .fillMaxHeight()
             .background(colors.surface)
-            .padding(horizontal = 12.dp)
     ) {
-        // 品牌区
-        Column(Modifier.padding(top = 22.dp, bottom = 18.dp, start = 4.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Box(
-                    Modifier
-                        .size(30.dp)
-                        .clip(RoundedCornerShape(9.dp))
-                        .background(colors.textPrimary),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text("鸽", color = colors.surface, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
-                }
-                Spacer(Modifier.width(10.dp))
-                Column {
-                    Text(
-                        "鸽子下载", fontSize = 14.sp, fontWeight = FontWeight.SemiBold,
-                        color = colors.textPrimary
-                    )
-                    TertiaryText("v${com.gezi.downloader.BuildConfig.VERSION_NAME}", Modifier.padding(top = 1.dp))
-                }
-            }
-        }
+        val viewportHeight = maxHeight
 
-        // 导航
-        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            NavPage.entries.forEach { nav ->
-                NavItemRow(
-                    page = nav,
-                    selected = current == nav,
-                    badge = if (nav == NavPage.Tasks) {
-                        tasks.count { it.progress.state == DownloadState.Running }
-                            .takeIf { it > 0 }?.toString() ?: ""
-                    } else ""
-                ) { onSelect(nav) }
-            }
-        }
-
-        Spacer(Modifier.weight(1f))
-
-        // 左下角账号区：四个网盘各占一行，登录了几个就显示几个
-        if (shownAccounts.isNotEmpty()) {
-            Column(
-                Modifier.padding(bottom = 16.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                shownAccounts.take(4).forEach { account ->
-                    SidebarAccountRow(
-                        name = account.nickname.ifEmpty { "已登录" },
-                        pan = panLabel(account.kind),
-                        used = space[account.kind]?.used ?: 0L,
-                        total = space[account.kind]?.total ?: 0L,
-                        avatarSeed = account.nickname.ifEmpty { account.kind.name }
-                    )
-                }
-            }
-        } else {
-            Column(Modifier.padding(bottom = 18.dp)) {
+        Column(Modifier.fillMaxSize()) {
+            Column(Modifier.padding(start = 16.dp, end = 12.dp, top = 22.dp, bottom = 14.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Avatar("鸽", 28.dp)
-                    Spacer(Modifier.width(9.dp))
+                    Box(
+                        Modifier
+                            .size(30.dp)
+                            .clip(RoundedCornerShape(9.dp))
+                            .background(colors.textPrimary),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text("鸽", color = colors.surface, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                    }
+                    Spacer(Modifier.width(10.dp))
                     Column {
-                        Text("未登录", fontSize = 12.5.sp, color = colors.textSecondary)
-                        TertiaryText("点「登录」可绑定账号")
+                        Text(
+                            "鸽子下载", fontSize = 14.sp, fontWeight = FontWeight.SemiBold,
+                            color = colors.textPrimary
+                        )
+                        TertiaryText("v${com.gezi.downloader.BuildConfig.VERSION_NAME}", Modifier.padding(top = 1.dp))
+                    }
+                }
+            }
+
+            Column(
+                Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .verticalScroll(scrollState)
+                    .padding(start = 12.dp, end = 12.dp)
+            ) {
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    NavPage.entries.forEach { nav ->
+                        NavItemRow(
+                            page = nav,
+                            selected = current == nav,
+                            badge = if (nav == NavPage.Tasks) {
+                                runningCount.takeIf { it > 0 }?.toString() ?: ""
+                            } else ""
+                        ) { onSelect(nav) }
+                    }
+                }
+
+                Spacer(Modifier.height(18.dp))
+
+                if (shownAccounts.isNotEmpty()) {
+                    Column(
+                        Modifier.padding(bottom = 20.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        shownAccounts.take(4).forEach { account ->
+                            SidebarAccountRow(
+                                name = account.nickname.ifEmpty { "已登录" },
+                                pan = panLabel(account.kind),
+                                used = space[account.kind]?.used ?: 0L,
+                                total = space[account.kind]?.total ?: 0L,
+                                avatarSeed = account.nickname.ifEmpty { account.kind.name }
+                            )
+                        }
+                    }
+                } else {
+                    Column(Modifier.padding(bottom = 20.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Avatar("鸽", 28.dp)
+                            Spacer(Modifier.width(9.dp))
+                            Column {
+                                Text("未登录", fontSize = 12.5.sp, color = colors.textSecondary)
+                                TertiaryText("点「登录」可绑定账号")
+                            }
+                        }
                     }
                 }
             }
         }
+
+        val max = scrollState.maxValue
+        if (max > 0) {
+            val viewportPx = with(androidx.compose.ui.platform.LocalDensity.current) {
+                viewportHeight.toPx()
+            }
+            val total = max + viewportPx
+            val thumbFraction = (viewportPx / total).coerceIn(0.08f, 1f)
+            val offsetFraction = if (max == 0) 0f else scrollState.value / max.toFloat()
+            val thumbHeight = viewportHeight * thumbFraction
+            val offsetY = (viewportHeight - thumbHeight) * offsetFraction
+            Box(
+                Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(vertical = 8.dp, horizontal = 2.dp)
+                    .offset(y = offsetY)
+                    .width(3.dp)
+                    .height(thumbHeight)
+                    .clip(RoundedCornerShape(2.dp))
+                    .background(colors.textTertiary.copy(alpha = 0.45f))
+            )
+        }
     }
 }
 
-/** 侧边栏单个已登录网盘：头像 + 昵称 + 网盘名 + 容量条（窄屏也不挤）。 */
 @Composable
 private fun SidebarAccountRow(
     name: String,
@@ -333,7 +411,6 @@ fun NavItemRow(
             },
         verticalAlignment = Alignment.CenterVertically
     ) {
-        // 选中指示竖条
         Box(
             Modifier
                 .padding(vertical = 8.dp)
@@ -364,6 +441,86 @@ fun NavItemRow(
             }
         } else {
             Spacer(Modifier.width(10.dp))
+        }
+    }
+}
+
+
+@Composable
+private fun AppLockScreen(onUnlock: () -> Unit) {
+    val colors = geziColors
+    val ctx = androidx.compose.ui.platform.LocalContext.current
+    var pin by remember { mutableStateOf("") }
+    var error by remember { mutableStateOf("") }
+    var canBio by remember { mutableStateOf(false) }
+    val activity = remember(ctx) {
+        var c: android.content.Context? = ctx
+        while (c is android.content.ContextWrapper && c !is androidx.fragment.app.FragmentActivity) {
+            c = c.baseContext
+        }
+        c as? androidx.fragment.app.FragmentActivity
+    }
+    LaunchedEffect(Unit) {
+        canBio = runCatching {
+            androidx.biometric.BiometricManager.from(ctx).canAuthenticate(
+                androidx.biometric.BiometricManager.Authenticators.BIOMETRIC_WEAK
+            ) == androidx.biometric.BiometricManager.BIOMETRIC_SUCCESS
+        }.getOrDefault(false)
+    }
+    Box(
+        Modifier.fillMaxSize().background(colors.appBg).systemBarsPadding(),
+        contentAlignment = Alignment.Center
+    ) {
+        Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.padding(32.dp)) {
+            Text("鸽子下载", fontSize = 20.sp, fontWeight = FontWeight.SemiBold, color = colors.textPrimary)
+            Spacer(Modifier.height(6.dp))
+            TertiaryText("已开启应用锁，请输入 PIN 解锁")
+            Spacer(Modifier.height(18.dp))
+            AppTextField(
+                value = pin,
+                onValueChange = { s -> pin = s.filter { it.isDigit() }.take(6); error = "" },
+                modifier = Modifier.width(220.dp),
+                placeholder = "PIN 码"
+            )
+            if (error.isNotEmpty()) {
+                Spacer(Modifier.height(8.dp))
+                Text(error, color = colors.danger, fontSize = 12.sp)
+            }
+            Spacer(Modifier.height(14.dp))
+            SolidButton("解锁", {
+                if (AppContext.settingsStore.verifyAppPin(pin)) onUnlock()
+                else {
+                    error = "PIN 错误"
+                    pin = ""
+                }
+            })
+            if (canBio && activity != null) {
+                Spacer(Modifier.height(8.dp))
+                GhostButton("使用指纹 / 面容解锁", {
+                    runCatching {
+                        val prompt = androidx.biometric.BiometricPrompt(
+                            activity,
+                            androidx.core.content.ContextCompat.getMainExecutor(ctx),
+                            object : androidx.biometric.BiometricPrompt.AuthenticationCallback() {
+                                override fun onAuthenticationSucceeded(
+                                    result: androidx.biometric.BiometricPrompt.AuthenticationResult
+                                ) {
+                                    onUnlock()
+                                }
+                            }
+                        )
+                        val info = androidx.biometric.BiometricPrompt.PromptInfo.Builder()
+                            .setTitle("解锁鸽子下载")
+                            .setSubtitle("验证指纹或面容")
+                            .setAllowedAuthenticators(
+                                androidx.biometric.BiometricManager.Authenticators.BIOMETRIC_WEAK
+                            )
+                            .setNegativeButtonText("使用 PIN")
+                            .build()
+                        prompt.authenticate(info)
+                    }
+                })
+            }
         }
     }
 }

@@ -5,7 +5,6 @@ import com.gezi.downloader.core.JsonUtil
 import com.gezi.downloader.core.PanApiException
 import org.json.JSONObject
 
-/** 仓库基础信息。 */
 data class GitHubRepo(
     val owner: String,
     val name: String,
@@ -18,14 +17,11 @@ data class GitHubRepo(
     val archived: Boolean
 )
 
-/** 一个 Release 附件。 */
 data class GitHubAsset(
     val id: Long,
     val name: String,
     val size: Long,
-    /** 浏览器直链（会 302 到 objects.githubusercontent.com） */
     val url: String,
-    /** 形如 `sha256:abcd…`，GitHub 2025 起为 Release 资产提供 */
     val digest: String,
     val contentType: String,
     val downloadCount: Int
@@ -35,11 +31,9 @@ data class GitHubAsset(
 
     val abi: String get() = AbiTag.of(name)
 
-    /** 明显不是手机端的资产（源码包、校验文件、桌面安装包）。 */
     val phoneNoise: Boolean get() = AbiTag.isNoiseForPhone(name)
 }
 
-/** 一个版本。 */
 data class GitHubRelease(
     val id: Long,
     val tag: String,
@@ -52,26 +46,14 @@ data class GitHubRelease(
     val title: String get() = if (name.isNotEmpty()) name else tag
 }
 
-/**
- * GitHub REST API 客户端。
- *
- * 只依赖公开接口，未登录也能用（限额 60 次/小时），
- * 填 Personal Access Token 后限额 5000 次/小时，且能访问私有仓库。
- *
- * 请求顺序：上次成功的基址 → api.github.com → 镜像前置。
- * 之所以要「上次成功的基址」，是因为部分网络下 api.github.com 不可达，
- * 走镜像虽然慢，但至少能拿到数据。
- */
 object GitHubApi {
 
     private const val OFFICIAL = "https://api.github.com"
     private const val UA = "GeZi-Downloader-Android"
 
-    /** 结果缓存：仓库信息与版本列表变动不频繁，5 分钟内复用，省下限额。 */
     private const val TTL_MS = 5 * 60 * 1000L
     private val cache = HashMap<String, Pair<Long, String>>()
 
-    /** 上次成功的基址。 */
     @Volatile
     private var base: String? = null
 
@@ -159,7 +141,6 @@ object GitHubApi {
         )
     }
 
-    /** 版本列表（含预发布），按发布时间倒序。 */
     suspend fun releases(owner: String, name: String, token: String, perPage: Int = 20): List<GitHubRelease> {
         val arr = JsonUtil.arr(JsonUtil.parse(get("/repos/$owner/$name/releases?per_page=$perPage", token)))
             ?: return emptyList()
@@ -171,14 +152,12 @@ object GitHubApi {
         return out
     }
 
-    /** 按 tag 取单个版本。 */
     suspend fun releaseByTag(owner: String, name: String, tag: String, token: String): GitHubRelease? {
         val o = JsonUtil.obj(JsonUtil.parse(get("/repos/$owner/$name/releases/tags/$tag", token)))
             ?: return null
         return parseRelease(o, owner, name, token)
     }
 
-    /** 最新正式版；仓库没有任何 Release 时返回 null。 */
     suspend fun latest(owner: String, name: String, token: String): GitHubRelease? {
         return try {
             val o = JsonUtil.obj(JsonUtil.parse(get("/repos/$owner/$name/releases/latest", token)))
@@ -187,6 +166,39 @@ object GitHubApi {
         } catch (e: PanApiException) {
             if (e.httpStatus == 404) null else throw e
         }
+    }
+
+    suspend fun searchRepos(query: String, token: String, perPage: Int = 20): List<GitHubRepo> {
+        val q = java.net.URLEncoder.encode(query.trim(), "UTF-8")
+        val url = "$OFFICIAL/search/repositories?q=$q&sort=stars&order=desc&per_page=$perPage"
+        val resp = HttpClient.request("GET", url, headers(token), null, 20, 1)
+        if (resp.status == 403 || resp.status == 429) {
+            throw PanApiException(
+                "GitHub 搜索限额已用尽（未登录 10 次/分钟）。填入 Personal Access Token 可提升额度。",
+                httpStatus = resp.status
+            )
+        }
+        if (resp.status !in 200..299) throw PanApiException("GitHub 搜索返回 HTTP ${resp.status}")
+        val root = JsonUtil.obj(JsonUtil.parse(resp.body)) ?: return emptyList()
+        val items = JsonUtil.arr(JsonUtil.get(root, "items")) ?: return emptyList()
+        val out = ArrayList<GitHubRepo>(items.length())
+        for (i in 0 until items.length()) {
+            val o = items.optJSONObject(i) ?: continue
+            out.add(
+                GitHubRepo(
+                    owner = JsonUtil.asString(JsonUtil.getPath(o, "owner", "login")) ?: "",
+                    name = JsonUtil.asString(JsonUtil.get(o, "name")) ?: "",
+                    fullName = JsonUtil.asString(JsonUtil.get(o, "full_name")) ?: "",
+                    description = JsonUtil.asString(JsonUtil.get(o, "description")) ?: "",
+                    stars = JsonUtil.asInt(JsonUtil.get(o, "stargazers_count")),
+                    forks = JsonUtil.asInt(JsonUtil.get(o, "forks_count")),
+                    defaultBranch = JsonUtil.asString(JsonUtil.get(o, "default_branch")) ?: "main",
+                    htmlUrl = JsonUtil.asString(JsonUtil.get(o, "html_url")) ?: "",
+                    archived = JsonUtil.asBool(JsonUtil.get(o, "archived"))
+                )
+            )
+        }
+        return out
     }
 
     private suspend fun parseRelease(
@@ -203,7 +215,6 @@ object GitHubApi {
                 embedded.optJSONObject(i)?.let { parseAsset(it) }
             }
         } else if (id > 0) {
-            // 附件多于 30 个时 Release 对象里只嵌了一部分，单独再取一次
             fetchAssets(owner, name, id, token)
         } else {
             emptyList()

@@ -10,7 +10,9 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Folder
+import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.Link
+import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.PlayCircle
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Speed
@@ -26,6 +28,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.gezi.downloader.core.PanKind
+import com.gezi.downloader.core.SearchEngines
 import com.gezi.downloader.hasAllFilesAccess
 import com.gezi.downloader.openDownloadDir
 import com.gezi.downloader.requestAllFilesAccess
@@ -53,12 +56,19 @@ fun SettingsScreen(vm: GeZiViewModel) {
     val linkPool by vm.linkPool.collectAsState()
     val autoClean by vm.autoClean.collectAsState()
     val strictVerify by vm.strictVerify.collectAsState()
+    val autoClassify by vm.autoClassify.collectAsState()
+    val conflictPolicy by vm.conflictPolicy.collectAsState()
+    val keepDays by vm.keepDays.collectAsState()
     val clipboard by vm.clipboardAutoParse.collectAsState()
     val background by vm.backgroundDownload.collectAsState()
     val playerEnabled by vm.playerEnabled.collectAsState()
     val dir by vm.downloadDir.collectAsState()
     val panThreads by vm.panThreads.collectAsState()
     val diagnostic by vm.diagnosticFile.collectAsState()
+    val searchEngine by vm.searchEngine.collectAsState()
+    val customSearchUrl by vm.customSearchUrl.collectAsState()
+    val browserDesktopUa by vm.browserDesktopUa.collectAsState()
+    val wifiOnly by vm.wifiOnlyDownload.collectAsState()
 
     var threadPan by remember { mutableStateOf<PanKind?>(null) }
     var showDirPicker by remember { mutableStateOf(false) }
@@ -76,57 +86,139 @@ fun SettingsScreen(vm: GeZiViewModel) {
         ) {
             PageTitle("设置")
             TertiaryText("所有改动即时生效，无需保存", Modifier.padding(top = 3.dp))
-            Spacer(Modifier.height(18.dp))
+            Spacer(Modifier.height(12.dp))
+            var searchQuery by remember { mutableStateOf("") }
+            AppTextField(
+                value = searchQuery,
+                onValueChange = { searchQuery = it },
+                modifier = Modifier.fillMaxWidth(),
+                placeholder = "搜索设置项（如 主题 / 搜索引擎 / 应用锁 / 备份）"
+            )
+            Spacer(Modifier.height(14.dp))
+            val q = searchQuery.trim()
+            fun matches(vararg keys: String): Boolean =
+                q.isEmpty() || keys.any { it.contains(q, ignoreCase = true) }
+            val showNetwork = matches("网络", "并发", "连接", "线程", "限速", "代理", "下载", "wifi", "WiFi", "磁盘")
+            val showLinkPool = matches("链接池", "直链", "下载", "网络")
+            val showPlayer = matches("播放", "播放器", "视频")
+            val showRepair = matches("修复", "失败", "断点")
+            val showStorage = matches("存储", "目录", "清理", "校验", "分类", "冲突", "保留", "文件")
+            val showAppearance = matches("外观", "主题", "音效", "配色", "颜色", "深色", "浅色")
+            val showBrowser = matches("浏览器", "搜索", "引擎", "UA", "桌面")
+            val showAdvanced = matches("隐私", "通知", "语言", "应用锁", "PIN", "归档", "规则", "快照", "统计", "订阅", "备份", "导入", "导出", "重置", "恢复默认", "后台", "解锁")
+            val showBackground = matches("后台", "剪贴板", "日志", "调试")
+            val anyMatch = showNetwork || showLinkPool || showPlayer || showRepair ||
+                showStorage || showAppearance || showBrowser || showAdvanced || showBackground
+            if (!anyMatch && q.isNotEmpty()) {
+                TertiaryText("没有匹配「$q」的设置项，换个关键词试试")
+                Spacer(Modifier.height(12.dp))
+            }
 
             val left: @Composable ColumnScope.() -> Unit = {
-                NetworkCard(
-                    concurrent = concurrent,
-                    onConcurrent = vm::setConcurrentTasks,
-                    hddThreads = hddThreads,
-                    onHddThreads = vm::setHddThreads,
-                    globalLimit = globalLimit,
-                    onGlobalLimit = vm::setGlobalConnectionLimit,
-                    maxSpeed = maxSpeed,
-                    onMaxSpeed = vm::setMaxTotalSpeed,
-                    useProxy = useProxy,
-                    onProxy = vm::setUseSystemProxy,
-                    panThreads = panThreads,
-                    onPickPan = { threadPan = it }
-                )
-                Spacer(Modifier.height(12.dp))
-                LinkPoolCard(linkPool) { vm.setLinkPool(it) }
-                Spacer(Modifier.height(12.dp))
-                PlayerCard(playerEnabled, dir, vm::setPlayerEnabled)
+                if (showNetwork) {
+                    NetworkCard(
+                        concurrent = concurrent,
+                        onConcurrent = vm::setConcurrentTasks,
+                        hddThreads = hddThreads,
+                        onHddThreads = vm::setHddThreads,
+                        globalLimit = globalLimit,
+                        onGlobalLimit = vm::setGlobalConnectionLimit,
+                        maxSpeed = maxSpeed,
+                        onMaxSpeed = vm::setMaxTotalSpeed,
+                        useProxy = useProxy,
+                        onProxy = vm::setUseSystemProxy,
+                        wifiOnly = wifiOnly,
+                        onWifiOnly = vm::setWifiOnlyDownload,
+                        panThreads = panThreads,
+                        onPickPan = { threadPan = it },
+                        onSetPan = vm::setPanThreads
+                    )
+                    Spacer(Modifier.height(12.dp))
+                }
+                if (showLinkPool) {
+                    LinkPoolCard(linkPool) { vm.setLinkPool(it) }
+                    Spacer(Modifier.height(12.dp))
+                }
+                if (showPlayer) {
+                    PlayerCard(playerEnabled, dir, vm::setPlayerEnabled)
+                    Spacer(Modifier.height(12.dp))
+                }
+                if (showRepair) {
+                    GeZiCard(Modifier.fillMaxWidth(), padding = 14.dp) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Column(Modifier.weight(1f)) {
+                                Text(
+                                    "一键修复", fontSize = 13.sp, color = colors.textPrimary,
+                                    fontWeight = FontWeight.Medium
+                                )
+                                TertiaryText(
+                                    "清理失败任务损坏的断点残留并自动重试；不动正在下载和已完成的任务",
+                                    Modifier.padding(top = 2.dp)
+                                )
+                            }
+                            Spacer(Modifier.width(12.dp))
+                            GhostButton("立即修复", { vm.repairBrokenTasks() })
+                        }
+                    }
+                }
             }
 
             val right: @Composable ColumnScope.() -> Unit = {
-                StorageCard(
-                    dir = dir,
-                    onPickDir = { showDirPicker = true },
-                    onOpenDir = { openDownloadDir(context, dir) },
-                    autoClean = autoClean,
-                    onAutoClean = vm::setAutoClean,
-                    strictVerify = strictVerify,
-                    onStrictVerify = vm::setStrictVerify
-                )
-                Spacer(Modifier.height(12.dp))
-                AppearanceCard(themeMode, uiSound, { vm.setThemeMode(it) }, { vm.setUiSound(it) })
-                Spacer(Modifier.height(12.dp))
-                BackgroundCard(
-                    background = background,
-                    onBackground = vm::setBackgroundDownload,
-                    clipboard = clipboard,
-                    onClipboard = vm::setClipboardAutoParse,
-                    diagnostic = diagnostic,
-                    onExportDiagnostic = { vm.exportLog() },
-                    onShareDiagnostic = {
-                        if (diagnostic.isNotEmpty()) {
-                            shareFile(context, diagnostic, "text/plain")
-                        } else {
-                            vm.toast("请先导出日志")
+                if (showStorage) {
+                    StorageCard(
+                        dir = dir,
+                        onPickDir = { showDirPicker = true },
+                        onOpenDir = { openDownloadDir(context, dir) },
+                        autoClean = autoClean,
+                        onAutoClean = vm::setAutoClean,
+                        strictVerify = strictVerify,
+                        onStrictVerify = vm::setStrictVerify,
+                        autoClassify = autoClassify,
+                        onAutoClassify = vm::setAutoClassify,
+                        conflictPolicy = conflictPolicy,
+                        onConflictPolicy = vm::setConflictPolicy,
+                        keepDays = keepDays,
+                        onKeepDays = vm::setKeepDays,
+                        onCleanExpired = vm::cleanExpiredFiles
+                    )
+                    Spacer(Modifier.height(12.dp))
+                }
+                if (showAppearance) {
+                    AppearanceCard(themeMode, uiSound, { vm.setThemeMode(it) }, { vm.setUiSound(it) })
+                    Spacer(Modifier.height(12.dp))
+                }
+                if (showBrowser) {
+                    BrowserSearchCard(
+                        engine = searchEngine,
+                        customUrl = customSearchUrl,
+                        desktopUa = browserDesktopUa,
+                        onEngine = vm::setSearchEngine,
+                        onCustomUrl = vm::setCustomSearchUrl,
+                        onDesktopUa = vm::setBrowserDesktopUa
+                    )
+                    Spacer(Modifier.height(12.dp))
+                }
+                if (showAdvanced) {
+                    AdvancedCard(vm)
+                    Spacer(Modifier.height(12.dp))
+                }
+                if (showBackground) {
+                    BackgroundCard(
+                        background = background,
+                        onBackground = vm::setBackgroundDownload,
+                        clipboard = clipboard,
+                        onClipboard = vm::setClipboardAutoParse,
+                        diagnostic = diagnostic,
+                        onExportDiagnostic = { vm.exportLog() },
+                        onShareDiagnostic = {
+                            if (diagnostic.isNotEmpty()) {
+                                shareFile(context, diagnostic, "text/plain")
+                            } else {
+                                vm.toast("请先导出日志")
+                            }
                         }
-                    }
-                )
+                    )
+                }
             }
 
             if (wide) {
@@ -143,7 +235,6 @@ fun SettingsScreen(vm: GeZiViewModel) {
         }
     }
 
-    // 单网盘连接数
     threadPan?.let { pan ->
         val current = panThreads[pan] ?: 32
         ThreadDialog(
@@ -206,9 +297,6 @@ fun SettingsScreen(vm: GeZiViewModel) {
     }
 }
 
-// ============================================================
-// 网络与下载
-// ============================================================
 
 @Composable
 private fun NetworkCard(
@@ -222,13 +310,17 @@ private fun NetworkCard(
     onMaxSpeed: (Long) -> Unit,
     useProxy: Boolean,
     onProxy: (Boolean) -> Unit,
+    wifiOnly: Boolean,
+    onWifiOnly: (Boolean) -> Unit,
     panThreads: Map<PanKind, Int>,
-    onPickPan: (PanKind) -> Unit
+    onPickPan: (PanKind) -> Unit,
+    onSetPan: (PanKind, Int) -> Unit
 ) {
     val colors = geziColors
     var showHddDialog by remember { mutableStateOf(false) }
     var showTaskDialog by remember { mutableStateOf(false) }
     var showGlobalDialog by remember { mutableStateOf(false) }
+    var showPanThreadsDialog by remember { mutableStateOf(false) }
 
     SettingsCardContainer(
         title = "网络与下载",
@@ -238,37 +330,17 @@ private fun NetworkCard(
 
         SettingsRow(
             label = "单文件并发连接数",
-            hint = "点击网盘名单独设置，直接填数字即可，不再有档位上限（1 – $MAX_CHUNK_THREADS）。CDN 按连接限速，加连接通常线性有效，过高更容易被风控。"
+            hint = "夸克 / UC / 阿里 / 迅雷 / GitHub 五个来源分别设置；点开弹窗逐个填数字（1 – $MAX_CHUNK_THREADS），避免并排输入互相挤。"
         ) {
-            Row(
-                Modifier
-                    .fillMaxWidth()
-                    .height(GeZiDimen.controlHeight)
-                    .clip(RoundedCornerShape(9.dp))
-                    .border(1.dp, colors.border, RoundedCornerShape(9.dp))
-                    .background(colors.surface)
-            ) {
-                PanKind.driveKinds.forEachIndexed { index, pan ->
-                    if (index > 0) {
-                        Box(Modifier.width(1.dp).padding(vertical = 7.dp).background(colors.border))
-                    }
-                    Box(
-                        Modifier
-                            .weight(1f)
-                            .fillMaxHeight()
-                            .clickable { onPickPan(pan) },
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                            Text(panShortLabel(pan), fontSize = 12.sp, color = colors.textPrimary)
-                            Text(
-                                "${panThreads[pan] ?: 32}",
-                                fontSize = 10.sp, color = colors.textTertiary
-                            )
-                        }
-                    }
-                }
-            }
+            SecondaryButton("分别设置", { showPanThreadsDialog = true })
+        }
+
+        if (showPanThreadsDialog) {
+            PanThreadsDialog(
+                values = panThreads,
+                onSet = onSetPan,
+                onDismiss = { showPanThreadsDialog = false }
+            )
         }
 
         SettingsRow(
@@ -307,6 +379,13 @@ private fun NetworkCard(
 
         SettingsRow(label = "网络代理") {
             GeZiCheckBox(useProxy, onProxy, "使用系统代理（跟随 Wi‑Fi / 流量代理设置）")
+        }
+
+        SettingsRow(
+            label = "仅 WiFi 下载",
+            hint = "开启后只在 WiFi/以太网下下载；切到移动网络或断开 WiFi 会自动暂停任务，WiFi 恢复后自动继续。"
+        ) {
+            GeZiCheckBox(wifiOnly, onWifiOnly, "仅在 WiFi 下下载")
         }
     }
 
@@ -356,12 +435,10 @@ private fun NetworkCard(
     }
 }
 
-/** 并发数快捷预设。 */
 private val THREAD_PRESETS = listOf(32, 64, 128, 256, 512, 1024, 2048, 4096)
 
 private val TASK_PRESETS = listOf(1, 2, 3, 5, 8, 16, 32)
 
-/** 全局连接上限快捷档位，默认 512。 */
 private val GLOBAL_LIMIT_PRESETS = listOf(1, 8, 32, 64, 128, 256, 512, 1024, 2048, 4096)
 
 private val SPEED_OPTIONS = listOf(
@@ -377,9 +454,6 @@ private val SPEED_OPTIONS = listOf(
 private fun speedLabel(v: Long) =
     SPEED_OPTIONS.firstOrNull { it.first == v }?.second ?: "不限速（吃满宽带）"
 
-// ============================================================
-// 数字输入弹窗（线程数 / 分片并发上限）
-// ============================================================
 
 @Composable
 private fun NumberDialog(
@@ -429,9 +503,70 @@ private fun NumberDialog(
     }
 }
 
-// ============================================================
-// 链接池
-// ============================================================
+@Composable
+private fun PanThreadsDialog(
+    values: Map<PanKind, Int>,
+    onSet: (PanKind, Int) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val colors = geziColors
+    val kinds = remember { PanKind.entries.filter { it != PanKind.Direct && it != PanKind.Ftp && it != PanKind.Sftp } }
+    val texts = remember {
+        mutableStateMapOf<PanKind, String>().apply {
+            kinds.forEach { put(it, (values[it] ?: 32).toString()) }
+        }
+    }
+    var error by remember { mutableStateOf("") }
+
+    GeZiDialog("单文件并发连接数", onDismiss, width = 440.dp) {
+        TertiaryText(
+            "分别设置每个来源单个文件最多同时开几路连接（1 – $MAX_CHUNK_THREADS）。" +
+                "GitHub 走公共镜像时并发别太高，容易被节点掐流。"
+        )
+        Spacer(Modifier.height(12.dp))
+        kinds.forEach { pan ->
+            Row(
+                Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    panLabel(pan),
+                    fontSize = 13.sp,
+                    color = colors.textPrimary,
+                    modifier = Modifier.weight(1f)
+                )
+                AppTextField(
+                    value = texts[pan].orEmpty(),
+                    onValueChange = { s ->
+                        texts[pan] = s.filter { it.isDigit() }.take(4)
+                        error = ""
+                    },
+                    modifier = Modifier.width(120.dp)
+                )
+            }
+        }
+        if (error.isNotEmpty()) {
+            Spacer(Modifier.height(6.dp))
+            Text(error, fontSize = 11.5.sp, color = colors.danger)
+        }
+        Spacer(Modifier.height(14.dp))
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+            GhostButton("取消", onDismiss)
+            Spacer(Modifier.width(6.dp))
+            SolidButton("保存", {
+                val parsed = kinds.map { pan -> pan to texts[pan]?.toIntOrNull() }
+                val invalid = parsed.filter { (_, v) -> v == null || v !in 1..MAX_CHUNK_THREADS }
+                if (invalid.isNotEmpty()) {
+                    error = "请输入 1 – $MAX_CHUNK_THREADS 之间的整数"
+                } else {
+                    parsed.forEach { (pan, v) -> onSet(pan, v!!) }
+                    onDismiss()
+                }
+            })
+        }
+    }
+}
+
 
 @Composable
 private fun LinkPoolCard(value: Boolean, onChange: (Boolean) -> Unit) {
@@ -450,9 +585,6 @@ private fun LinkPoolCard(value: Boolean, onChange: (Boolean) -> Unit) {
     }
 }
 
-// ============================================================
-// 播放器
-// ============================================================
 
 @Composable
 private fun PlayerCard(enabled: Boolean, dir: String, onChange: (Boolean) -> Unit) {
@@ -483,9 +615,6 @@ private fun PlayerCard(enabled: Boolean, dir: String, onChange: (Boolean) -> Uni
     }
 }
 
-// ============================================================
-// 存储
-// ============================================================
 
 @Composable
 private fun StorageCard(
@@ -495,9 +624,17 @@ private fun StorageCard(
     autoClean: Boolean,
     onAutoClean: (Boolean) -> Unit,
     strictVerify: Boolean,
-    onStrictVerify: (Boolean) -> Unit
+    onStrictVerify: (Boolean) -> Unit,
+    autoClassify: Boolean,
+    onAutoClassify: (Boolean) -> Unit,
+    conflictPolicy: Int,
+    onConflictPolicy: (Int) -> Unit,
+    keepDays: Int,
+    onKeepDays: (Int) -> Unit,
+    onCleanExpired: () -> Unit
 ) {
     val colors = geziColors
+    var showKeepDaysDialog by remember { mutableStateOf(false) }
     SettingsCardContainer(title = "存储", icon = Icons.Filled.Folder) {
         SettingsRow(
             label = "下载目录",
@@ -505,7 +642,6 @@ private fun StorageCard(
             else "改目录后新任务才会用新路径。"
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                // 路径只读展示：竖屏下再放一个输入框会把两个按钮挤没
                 Text(
                     dir.ifEmpty { "Download/GeZi（公共目录，无需存储权限）" },
                     modifier = Modifier.weight(1f),
@@ -528,12 +664,54 @@ private fun StorageCard(
         SettingsRow(label = "严格校验", hint = "开启后将进行严格校验，哈希不一致会标记失败。") {
             GeZiCheckBox(strictVerify, onStrictVerify, "下载完成后全量哈希校验")
         }
+
+        SettingsRow(
+            label = "自动分类",
+            hint = "下载完成后按类型移到「视频 / 音频 / 图片 / 文档 / 安装包 / 压缩包」子文件夹；移动失败保持原位。"
+        ) {
+            GeZiCheckBox(autoClassify, onAutoClassify, "下载完成后按类型归档")
+        }
+
+        SettingsRow(
+            label = "同名文件处理",
+            hint = "下载的文件名和目录里已有文件冲突时怎么处理：自动重命名最安全；覆盖会替换原文件；跳过则直接放弃这个任务。"
+        ) {
+            GeZiSelect(
+                value = listOf("自动重命名", "覆盖", "跳过").getOrElse(conflictPolicy) { "自动重命名" },
+                options = listOf("自动重命名", "覆盖", "跳过"),
+                onSelect = { onConflictPolicy(it) },
+                width = 150.dp
+            )
+        }
+
+        SettingsRow(
+            label = "文件保留天数",
+            hint = "设为大于 0 后，可用「清理现在」删除超过该天数的已完成文件（只删任务对应的文件）；0 表示不清理。"
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                SecondaryButton(if (keepDays > 0) "$keepDays 天" else "不清理", { showKeepDaysDialog = true })
+                Spacer(Modifier.width(6.dp))
+                GhostButton("清理现在", onCleanExpired)
+            }
+        }
+
+        if (showKeepDaysDialog) {
+            NumberDialog(
+                title = "文件保留天数",
+                hint = "0 = 不清理；1 – 3650 天。到期后可手动点「清理现在」删除已完成文件。",
+                current = keepDays,
+                range = 0..3650,
+                presets = listOf(0, 3, 7, 30, 90),
+                onDismiss = { showKeepDaysDialog = false },
+                onConfirm = {
+                    onKeepDays(it)
+                    showKeepDaysDialog = false
+                }
+            )
+        }
     }
 }
 
-// ============================================================
-// 外观
-// ============================================================
 
 @Composable
 private fun AppearanceCard(
@@ -642,9 +820,6 @@ private fun DirOption(
     }
 }
 
-// ============================================================
-// 后台
-// ============================================================
 
 @Composable
 private fun BackgroundCard(
@@ -678,9 +853,6 @@ private fun BackgroundCard(
     }
 }
 
-// ============================================================
-// 单网盘线程弹窗
-// ============================================================
 
 @Composable
 private fun ThreadDialog(
@@ -698,4 +870,284 @@ private fun ThreadDialog(
         onDismiss = onDismiss,
         onConfirm = onConfirm
     )
+}
+
+
+
+@Composable
+private fun AdvancedCard(vm: GeZiViewModel) {
+    val colors = geziColors
+    val maskNotification by vm.maskNotification.collectAsState()
+    val locale by vm.locale.collectAsState()
+    val customRules by vm.customRules.collectAsState()
+    val statText by vm.statsSummaryState.collectAsState()
+    val relock by vm.relockOnBackground.collectAsState()
+
+    var showPinDialog by remember { mutableStateOf(false) }
+    var showResetDialog by remember { mutableStateOf(false) }
+    var showRulesDialog by remember { mutableStateOf(false) }
+    var pinInput by remember { mutableStateOf("") }
+    var rulesInput by remember { mutableStateOf(customRules) }
+    var pinVersion by remember { mutableIntStateOf(0) }
+    val hasPin = remember(pinVersion, showPinDialog) { vm.settingsStore.hasAppPin() }
+
+    SettingsCardContainer(title = "隐私与高级", icon = Icons.Filled.Lock) {
+        SettingsRow(
+            label = "通知隐私模式",
+            hint = "通知栏不显示具体文件名/任务内容，改成模糊文案。"
+        ) {
+            GeZiCheckBox(maskNotification, vm::setMaskNotification, "隐藏通知里的任务名")
+        }
+
+        SettingsRow(
+            label = "界面语言",
+            hint = "简体中文 / English（当前为基础界面，切换后重新进入页面生效）。"
+        ) {
+            Segmented(
+                options = listOf("简体中文", "English"),
+                selectedIndex = if (locale == "en") 1 else 0,
+                onSelect = { vm.setLocale(if (it == 1) "en" else "zh") }
+            )
+        }
+
+        SettingsRow(
+            label = "应用锁",
+            hint = if (!hasPin) "未开启。设置 4–6 位数字 PIN，启动应用时先解锁。"
+            else "已开启（PIN 以加盐哈希保存，可用系统生物识别解锁）。"
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                if (hasPin) {
+                    GhostButton("关闭", { vm.setAppPin(""); pinVersion++ })
+                    Spacer(Modifier.width(6.dp))
+                }
+                SecondaryButton(if (!hasPin) "设置 PIN" else "修改 PIN", {
+                    pinInput = ""
+                    showPinDialog = true
+                })
+            }
+        }
+
+        SettingsRow(
+            label = "后台重新解锁",
+            hint = "开启后，应用切到后台再回来时需要重新输入 PIN 或生物识别解锁（需已开启应用锁）。"
+        ) {
+            GeZiCheckBox(relock, vm::setRelockOnBackground, "切到后台后重新解锁")
+        }
+
+        SettingsRow(
+            label = "自定义归档规则",
+            hint = "格式：扩展名:目录，多个用逗号分隔。例如 pdf:电子书,mp3:音乐（需先开启「自动分类」）。"
+        ) {
+            SecondaryButton(if (customRules.isBlank()) "未设置" else "查看/修改", {
+                rulesInput = customRules
+                showRulesDialog = true
+            })
+        }
+
+        SettingsRow(
+            label = "任务快照（跨设备）",
+            hint = "导出/导入任务列表，换机后导入可继续下载。文件位于应用外部目录 gezi_tasks_snapshot.json。"
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                SecondaryButton("导出", vm::exportTaskSnapshot)
+                Spacer(Modifier.width(6.dp))
+                SecondaryButton("导入", vm::importTaskSnapshot)
+            }
+        }
+
+        SettingsRow(label = "下载统计", hint = "当前任务统计与本周解析次数。") {
+            Text(statText, fontSize = 11.sp, color = colors.textSecondary)
+        }
+
+        SettingsRow(
+            label = "仓库订阅检查",
+            hint = "检查已订阅的 GitHub 仓库最新 Release。在 GitHub 页解析仓库后点「订阅当前仓库」。"
+        ) {
+            SecondaryButton("检查订阅更新", vm::checkSubscribedRepos)
+        }
+
+        SettingsRow(
+            label = "设置备份",
+            hint = "导出/导入全部设置（不含应用锁 PIN 与网盘登录）；文件位于应用外部目录 gezi_settings_backup.json。"
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                SecondaryButton("导出设置", vm::exportSettings)
+                Spacer(Modifier.width(6.dp))
+                SecondaryButton("导入设置", vm::importSettings)
+            }
+        }
+
+        SettingsRow(
+            label = "恢复默认",
+            hint = "清空全部设置并恢复默认值；不会退出网盘登录，也不会删除下载文件。"
+        ) {
+            GhostButton("恢复默认", { showResetDialog = true }, tint = colors.danger)
+        }
+    }
+
+    if (showResetDialog) {
+        GeZiDialog("恢复默认设置", { showResetDialog = false }, width = 380.dp) {
+            SecondaryText("确定将全部设置恢复默认？网盘账号、下载文件与任务列表不会被删除。")
+            Spacer(Modifier.height(14.dp))
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                GhostButton("取消", { showResetDialog = false })
+                Spacer(Modifier.width(6.dp))
+                DangerButton("恢复默认", {
+                    showResetDialog = false
+                    vm.resetAllSettings()
+                    pinVersion++
+                })
+            }
+        }
+    }
+
+    if (showPinDialog) {
+        GeZiDialog("设置应用锁 PIN", { showPinDialog = false }, width = 380.dp) {
+            TertiaryText("输入 4–6 位数字 PIN；直接保存空值可关闭应用锁。")
+            Spacer(Modifier.height(10.dp))
+            AppTextField(
+                value = pinInput,
+                onValueChange = { s -> pinInput = s.filter { it.isDigit() }.take(6) },
+                modifier = Modifier.fillMaxWidth(),
+                placeholder = "4–6 位数字"
+            )
+            Spacer(Modifier.height(14.dp))
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                GhostButton("取消", { showPinDialog = false })
+                Spacer(Modifier.width(6.dp))
+                SolidButton("保存", {
+                    val pin = pinInput.filter { it.isDigit() }
+                    if (pin.isNotEmpty() && pin.length < 4) {
+                        vm.toast("PIN 至少需要 4 位数字")
+                    } else {
+                        vm.setAppPin(pin)
+                        pinVersion++
+                        showPinDialog = false
+                    }
+                })
+            }
+        }
+    }
+
+    if (showRulesDialog) {
+        GeZiDialog("自定义归档规则", { showRulesDialog = false }, width = 420.dp) {
+            TertiaryText("格式：扩展名:目录，多个用逗号分隔。例如 pdf:电子书,mp3:音乐")
+            Spacer(Modifier.height(10.dp))
+            AppTextField(
+                value = rulesInput,
+                onValueChange = { rulesInput = it },
+                modifier = Modifier.fillMaxWidth(),
+                placeholder = "pdf:电子书,mp3:音乐"
+            )
+            Spacer(Modifier.height(14.dp))
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                GhostButton("取消", { showRulesDialog = false })
+                Spacer(Modifier.width(6.dp))
+                SolidButton("保存", {
+                    vm.setCustomRules(rulesInput)
+                    showRulesDialog = false
+                })
+            }
+        }
+    }
+}
+
+
+@Composable
+private fun BrowserSearchCard(
+    engine: String,
+    customUrl: String,
+    desktopUa: Boolean,
+    onEngine: (String) -> Unit,
+    onCustomUrl: (String) -> Unit,
+    onDesktopUa: (Boolean) -> Unit
+) {
+    val colors = geziColors
+    var showEnginePicker by remember { mutableStateOf(false) }
+    var showTemplateDialog by remember { mutableStateOf(false) }
+    var templateInput by remember { mutableStateOf(customUrl) }
+    val currentLabel = SearchEngines.labelOf(engine, customUrl)
+
+    SettingsCardContainer(title = "浏览器与搜索", icon = Icons.Filled.Language) {
+        SettingsRow(
+            label = "默认搜索引擎",
+            hint = "浏览器里输入关键词/搜索词时使用；当前：$currentLabel。"
+        ) {
+            SecondaryButton(currentLabel, { showEnginePicker = true })
+        }
+
+        SettingsRow(
+            label = "自定义搜索模板",
+            hint = "选择「自定义」时生效，用 %s 代表搜索词，例如 https://www.bing.com/search?q=%s"
+        ) {
+            SecondaryButton("修改模板", {
+                templateInput = customUrl
+                showTemplateDialog = true
+            })
+        }
+
+        SettingsRow(
+            label = "桌面版网站",
+            hint = "以桌面浏览器 UA 访问网页，适合网页版网盘；切换后刷新页面生效。"
+        ) {
+            GeZiCheckBox(desktopUa, onDesktopUa, "使用桌面版 UA")
+        }
+    }
+
+    if (showEnginePicker) {
+        GeZiDialog("默认搜索引擎", { showEnginePicker = false }, width = 380.dp) {
+            (SearchEngines.builtin + SearchEngines.Engine(SearchEngines.CUSTOM, "自定义", ""))
+                .forEach { e ->
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable {
+                                onEngine(e.id)
+                                showEnginePicker = false
+                            }
+                            .padding(horizontal = 6.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            e.label,
+                            fontSize = 13.sp,
+                            color = colors.textPrimary,
+                            modifier = Modifier.weight(1f)
+                        )
+                        if (engine == e.id) {
+                            Text("✓", fontSize = 14.sp, color = colors.primary, fontWeight = FontWeight.SemiBold)
+                        }
+                    }
+                }
+        }
+    }
+
+    if (showTemplateDialog) {
+        GeZiDialog("自定义搜索模板", { showTemplateDialog = false }, width = 420.dp) {
+            TertiaryText("需以 http:// 或 https:// 开头，并用 %s 代表搜索词。")
+            Spacer(Modifier.height(10.dp))
+            AppTextField(
+                value = templateInput,
+                onValueChange = { templateInput = it },
+                modifier = Modifier.fillMaxWidth(),
+                placeholder = "https://www.bing.com/search?q=%s"
+            )
+            Spacer(Modifier.height(14.dp))
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                GhostButton("取消", { showTemplateDialog = false })
+                Spacer(Modifier.width(6.dp))
+                SolidButton("保存", {
+                    val t = SearchEngines.normalizeTemplate(templateInput)
+                    if (t == null) {
+                        showTemplateDialog = false
+                        onCustomUrl(templateInput)
+                    } else {
+                        onCustomUrl(t)
+                        showTemplateDialog = false
+                    }
+                })
+            }
+        }
+    }
 }

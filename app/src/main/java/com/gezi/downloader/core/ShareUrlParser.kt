@@ -1,8 +1,5 @@
 package com.gezi.downloader.core
 
-/**
- * 解析分享链接 / 分享文案，额外支持整段分享文案与夸克口令识别。
- */
 object ShareUrlParser {
 
     private val shareId = Regex("/s/([A-Za-z0-9]{8,40})")
@@ -30,7 +27,6 @@ object ShareUrlParser {
         if (url.isNullOrEmpty()) return info
 
         var u = url
-        // 连着粘多条链接时，先截断到第一条完整链接
         val secondHttp = u.indexOf("http", 1)
         if (secondHttp > 0) u = u.substring(0, secondHttp)
 

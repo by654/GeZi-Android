@@ -4,17 +4,11 @@ import java.math.BigInteger
 import java.security.MessageDigest
 import java.security.SecureRandom
 
-/** 阿里云盘设备签名的结果。 */
 data class AliyunSignatureResult(
     val signature: String,
     val publicKey: String
 )
 
-/**
- * 阿里云盘网页版「设备会话」签名（secp256k1）。
- * 摘要 = sha256("{appId}:{deviceId}:{userId}:{nonce}")，
- * 紧凑签名 = r(64 hex) + s(64 hex) + recovery(2 hex)。
- */
 object AliyunSignature {
     const val APP_ID = "5dde4e1bdf9e4966b387ba58f4b3fdc3"
 
@@ -38,7 +32,6 @@ object AliyunSignature {
     private fun double(p: Point): Point {
         if (p.infinity) return p
         if (p.y.signum() == 0) return infinity()
-        // a = 0 -> lambda = 3x^2 / 2y
         val lambda = mod(mod(BigInteger.valueOf(3).multiply(p.x).multiply(p.x), P)
             .multiply(modInverse(mod(BigInteger.valueOf(2).multiply(p.y), P), P)), P)
         val x3 = mod(lambda.multiply(lambda).subtract(BigInteger.valueOf(2).multiply(p.x)), P)
@@ -96,8 +89,6 @@ object AliyunSignature {
     }
 
     private fun toBigEndian(value: BigInteger, length: Int): ByteArray {
-        // BigInteger.toByteArray() 为大端序，最高位为 1 时会多出一个 0x00 符号字节，
-        // 需从头部剔除（而不是从尾部），再取低 length 字节。
         val be = value.toByteArray()
         var offset = 0
         while (offset < be.size - 1 && be[offset].toInt() == 0) offset++
@@ -161,7 +152,6 @@ object AliyunSignature {
         val digestBytes = digest(deviceId, userId, nonce)
         val e = BigInteger(1, digestBytes)
 
-        // 手动 ECDSA 签名（secp256k1）
         val r: BigInteger
         val s0: BigInteger
         while (true) {

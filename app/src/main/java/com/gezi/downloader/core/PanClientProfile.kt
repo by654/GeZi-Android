@@ -1,6 +1,5 @@
 package com.gezi.downloader.core
 
-/** 四家网盘的「客户端身份档案」—— 取链与下载共用同一份。 */
 object PanClientProfile {
 
     data class Profile(
@@ -64,8 +63,6 @@ object PanClientProfile {
             ),
             PanKind.Aliyun to Profile(
                 PanKind.Aliyun, aliUa, aliUa,
-                // 直链的 OSS V4 签名覆盖 Referer（x-oss-additional-headers=referer），
-                // 必须和取链接口用的 Referer 完全一致，否则下载 403 SignatureDoesNotMatch。
                 "https://www.aliyundrive.com/", "https://www.aliyundrive.com",
                 emptyMap(), common(null), emptySet(), false
             ),
@@ -75,11 +72,24 @@ object PanClientProfile {
                 emptyMap(), common(null),
                 setOf("Sec-Ch-Ua", "Sec-Ch-Ua-Mobile", "Sec-Ch-Ua-Platform"), false
             ),
-            // GitHub 不是网盘：没有 Cookie、没有签名，只要一个正常的浏览器 UA + Referer。
-            // 镜像节点会拿这份头去拉文件，UA 太奇怪会被部分节点直接拒。
             PanKind.GitHub to Profile(
                 PanKind.GitHub, aliUa, aliUa,
                 "https://github.com/", "https://github.com",
+                emptyMap(), emptyMap(), emptySet(), false
+            ),
+            PanKind.Direct to Profile(
+                PanKind.Direct, aliUa, aliUa,
+                "", "",
+                emptyMap(), emptyMap(), emptySet(), false
+            ),
+            PanKind.Ftp to Profile(
+                PanKind.Ftp, aliUa, aliUa,
+                "", "",
+                emptyMap(), emptyMap(), emptySet(), false
+            ),
+            PanKind.Sftp to Profile(
+                PanKind.Sftp, aliUa, aliUa,
+                "", "",
                 emptyMap(), emptyMap(), emptySet(), false
             )
         )

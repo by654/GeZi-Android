@@ -1,6 +1,5 @@
 package com.gezi.downloader.core
 
-/** 多网盘分享链接识别器：从一段文本判断网盘、分享 ID、提取码。 */
 object PanUrlParser {
 
     private val quarkHost = Regex("^(?:[\\w-]+\\.)*quark\\.cn$", RegexOption.IGNORE_CASE)
@@ -76,5 +75,8 @@ object PanUrlParser {
         PanKind.Aliyun -> "阿里云盘"
         PanKind.Xunlei -> "迅雷云盘"
         PanKind.GitHub -> "GitHub"
+        PanKind.Direct -> "直链"
+        PanKind.Ftp -> "FTP"
+        PanKind.Sftp -> "SFTP"
     }
 }

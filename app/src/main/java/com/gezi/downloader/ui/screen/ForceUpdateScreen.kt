@@ -33,13 +33,6 @@ import com.gezi.downloader.ui.theme.GeZiDimen
 import com.gezi.downloader.ui.theme.geziColors
 import com.gezi.downloader.util.Format
 
-/**
- * 强制更新拦截页。
- *
- * 这里不渲染任何导航、账号、任务或设置入口，返回键也被吃掉；
- * 唯一开放的是「下载更新包 / 安装 / 打开 Release / 重新检查」。
- * 原有下载任务不会被暂停，后台下载服务照常运行。
- */
 @Composable
 fun ForceUpdateScreen(vm: GeZiViewModel, info: ForceUpdateInfo) {
     val context = LocalContext.current
@@ -50,7 +43,6 @@ fun ForceUpdateScreen(vm: GeZiViewModel, info: ForceUpdateInfo) {
     val tasks by vm.downloads.collectAsState()
     val task = tasks.firstOrNull { it.task.id == downloadId }
 
-    // 拦截返回键：强制更新期间不能通过系统返回绕进软件内容
     BackHandler(enabled = true) {}
 
     BoxWithConstraints(

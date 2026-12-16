@@ -18,6 +18,8 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import java.io.File
+import java.io.FileOutputStream
+import java.io.InputStream
 import java.io.RandomAccessFile
 import java.net.HttpURLConnection
 import java.net.URL
@@ -32,90 +34,40 @@ import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.max
 import kotlin.math.min
 
-/** 单个分片的最大重试次数（对齐 Windows「失败永不判死」：真正的兜底是零进展熔断）。 */
 private const val MAX_ATTEMPTS = 40
 
-/** 单任务最多换链次数。 */
 private const val MAX_REFRESH = 8
 
-/**
- * 两次换链之间的最小间隔。
- *
- * 迅雷的 `vod*-vip-lixian` 节点在高并发下会成片返回 503，几十个分片会在同一毫秒判定"该换链"。
- * 换一次链就要 cancel 掉所有在途连接，于是变成「换链 → 重连 → 又 503 → 再换链」，
- * 实测 1.2GB 的任务下到 18MB 就彻底卡死。互斥 + 冷却就是为这个场景加的。
- */
 private const val HEAL_COOLDOWN_MS = 8_000L
 
-/** 服务器忙（限流）时先在原地退避重试几次，别急着换链。 */
 private const val BUSY_RETRY_BEFORE_HEAL = 3
 
-/**
- * 分片请求被 CDN 偶发回 200（忽略 Range）时，先原地重试几次再回退单连接。
- * 只要有一个分片触发 200 就把整个任务打回 1 路，实测 UC 会从 512 路掉到 3～9 路。
- */
 private const val RANGE_RETRY_BEFORE_FALLBACK = 3
 
-/**
- * 读缓冲大小。
- *
- * 注意：这些缓冲是**每条 worker 各一份**，128 路并发时内存是线性放大的
- * （曾经用 256KB 读 + 1MB 写批，128 路直接吃掉 160MB，堆上限 192MB → 一启动就 OOM）。
- * 现在 128KB + 256KB ≈ 384KB/路，配合 threadsFor() 的内存预算，128 路约 48MB。
- */
 private const val IO_BUFFER_BYTES = 128 * 1024
 
-/** 攒够这个量才真正 pwrite 一次，把随机写次数压到 1/4。 */
 private const val WRITE_BATCH_BYTES = 256 * 1024
 
-/**
- * 自适应并发的最低保留数：再低就吃不满带宽了。
- *
- * 之前是 8，实测两个坑：
- * 1. 8 路对绝大多数 CDN 来说等于「没开并发」，速度直接掉到几百 KB/s；
- * 2. 「恢复」的条件是「速度回到峰值 90%」，而服务端限速时速度永远回不到峰值，
- *    于是收缩到 8 之后就再也回不去了 —— 表现为「下载时只有八路」且不会自愈。
- * 现在下限 32，且恢复条件改成「相对收缩前有改善」即可回升。
- */
 private const val ADAPTIVE_MIN_WORKERS = 32
 
-/** 收缩后观察多久再评估效果：太短会连续砍、太长又跟不上变化。 */
 private const val SHRINK_OBSERVE_MS = 12_000L
 
-/**
- * 收尾期切分门槛。
- *
- * 收尾时剩余的多是 300KB 左右的小尾巴，但它们只有 1 条连接在跑、速度被压到几 KB/s，
- * 实测能拖掉整个任务 70% 的时间。门槛必须按「收尾」的场景定，不能沿用 4MB。
- */
 private const val TAIL_SPLIT_MIN_BYTES = 128 * 1024
 
-/** 慢连接观察窗口：10 秒一轮（对齐 Windows LowestSpeedLimitSeconds）。 */
 private const val SLOW_WINDOW_MS = 10_000L
 
-/** 单分片最多因「太慢」换几次连接（对齐 Windows MaxSpeedReconnects）。 */
 private const val MAX_SPEED_RECONNECTS = 3
 
-/** 绝对兜底判慢线；只在还没有同伴中位数时使用（对齐 Windows LowestSpeedLimit）。 */
 private const val ABS_SLOW_FLOOR = 16L * 1024
 
-/** 死亡底线：低于它的连接不管同伴多慢都换（对齐 Windows SlowWatchdog.DeathFloorBps）。 */
 private const val DEATH_FLOOR = 4L * 1024
 
-/** 判慢相对比例：低于同时在飞连接速度中位数的 50%。 */
 private const val SLOW_RATIO = 0.5
 
-/** 零进展熔断：连续多少轮一个字节都没读进就歇一会儿（对齐 Windows StalledChunkRounds）。 */
 private const val STALL_ROUNDS = 30
 
-/** 零进展熔断后的冷却时长（对齐 Windows StalledChunkCooldownSeconds）。 */
 private const val STALL_COOLDOWN_MS = 30_000L
 
-/**
- * 「因太慢而换连接」的全局节流（对齐 Windows SpeedReconnectGovernor）：
- * 滚动 10 秒内最多放行 4 次，避免几百路连接同时换连接把吞吐打进地板。
- * 只拦「慢但还活着」，出错重连不受此限。
- */
 private object SpeedReconnectGovernor {
     private const val WINDOW_MS = 10_000L
     private const val MAX_PER_WINDOW = 4
@@ -136,34 +88,15 @@ private object SpeedReconnectGovernor {
     }
 }
 
-/**
- * 并发闸门（原 SlowStartGate，现扩展为自适应）：
- *
- * 1. 慢启动：分批放行 worker，1 → 4 → 16 → 64…（逐步放量），
- *    避免开局几百条连接同时建连被 CDN 判成异常流量。
- * 2. 自适应收缩：CDN 对瞬时并发是有惩罚的（阿里实测 128 路开局冲到 18MB/s，
- *    几秒后被限流塌到 1.2MB/s）。掉到峰值 40% 以下就主动砍掉 1/4 并发，
- *    已经在跑的连接不打断，只是不再放新的进来，让服务器先「降温」。
- * 3. 恢复：速度稳定贴着峰值时再慢慢加回去，避免永久锁在低并发。
- */
 private class SlowStartGate(maxWorkersInit: Int) {
     @Volatile private var maxWorkers = maxWorkersInit.coerceAtLeast(1)
     @Volatile private var allowed = 1
     private val lock = Object()
 
-    /** 当前放行上限，详情页用来展示"真正在用的并发"。 */
     fun allowedCount(): Int = allowed
 
-    /** 当前并发天花板。 */
     fun ceiling(): Int = maxWorkers
 
-    /**
-     * 慢启动爬坡：1 → 4 → 16 → 64 → 更高
-     *
-     * 原实现每一级都要等「有字节进展」才推进。
-     * 在慢速链路上（比如刚被收缩到 32 路）字节进展很慢，起步阶段会长时间
-     * 只有 2–4 路在跑。现在改成 4 倍增长，并配合按时间推进。
-     */
     fun advance(): Int = synchronized(lock) {
         val cap = maxWorkers
         val cur = allowed
@@ -181,7 +114,6 @@ private class SlowStartGate(maxWorkersInit: Int) {
         next
     }
 
-    /** 收缩并发上限（只降不升）。 */
     fun shrink(newMax: Int) = synchronized(lock) {
         val v = newMax.coerceIn(1, maxWorkers)
         maxWorkers = v
@@ -189,7 +121,6 @@ private class SlowStartGate(maxWorkersInit: Int) {
         lock.notifyAll()
     }
 
-    /** 全局连接上限：只把天花板压下来，不主动抬高自适应收缩后的值。 */
     fun capTo(newMax: Int) = synchronized(lock) {
         val v = newMax.coerceAtLeast(1)
         if (maxWorkers > v) {
@@ -199,7 +130,6 @@ private class SlowStartGate(maxWorkersInit: Int) {
         }
     }
 
-    /** 别的任务结束后把闲置额度还回来；只在之前确实是被全局额度卡住时才抬。 */
     fun raiseTo(target: Int) = synchronized(lock) {
         val v = target.coerceAtLeast(1)
         if (maxWorkers < v) {
@@ -209,29 +139,17 @@ private class SlowStartGate(maxWorkersInit: Int) {
         }
     }
 
-    /**
-     * 速度恢复后加回并发，不越过用户设定的上限。
-     *
-     * ⚠️ 原实现有两个坑：
-     * 1. `if (maxWorkers >= ceilingWanted) return` —— 天花板已经等于目标时直接返回，
-     *    但 `allowed`（真正放行的连接数）可能还停在低位，于是**永远上不来**。
-     * 2. 每次只加 `maxWorkers / 2`，从 32 涨到 128 要好几轮，每轮间隔 12 秒，
-     *    等于几十秒都跑在低并发上。
-     * 现在：只要还没到目标就直接把 allowed 拉满，maxWorkers 也补齐。
-     */
     fun grow(ceilingWanted: Int) = synchronized(lock) {
         val target = ceilingWanted.coerceAtLeast(1)
         if (maxWorkers < target) {
             maxWorkers = target
         }
         if (allowed < maxWorkers) {
-            // 直接放到天花板：并发不足时速度上不来，等着慢慢爬反而更慢
             allowed = maxWorkers
             lock.notifyAll()
         }
     }
 
-    /** 收缩无效时直接回滚到目标上限并全开。 */
     fun restore(to: Int) = synchronized(lock) {
         maxWorkers = to.coerceAtLeast(1)
         allowed = maxWorkers
@@ -243,19 +161,11 @@ private class SlowStartGate(maxWorkersInit: Int) {
         lock.notifyAll()
     }
 
-    /**
-     * 换链后重新爬坡：等待中的 worker 重新排队，避免同一瞬间重建全部连接。
-     *
-     * 原实现把 allowed 清回 1，等于从零开始爬（1→2→4→16→…），
-     * 每次爬坡还要等「有字节进展」才推进，慢速网盘上换一次链要几十秒才恢复满速。
-     * 现在回到一半：既避免瞬间重建全部连接，又不至于重新爬坡。
-     */
     fun reset() = synchronized(lock) {
         allowed = maxOf(1, maxWorkers / 2)
         lock.notifyAll()
     }
 
-    /** 等到本 worker 的轮次；期间若已该收手就返回 false。 */
     fun awaitTurn(index: Int, shouldStop: () -> Boolean): Boolean {
         while (index >= allowed) {
             if (shouldStop()) return false
@@ -268,32 +178,17 @@ private class SlowStartGate(maxWorkersInit: Int) {
     }
 }
 
-/**
- * 能用 `java.util.zip` 校验结构的扩展名 —— 本质都是 ZIP 容器。
- *
- * 注意这里**不能**放 .rar / .7z / .tar / .gz 之类：`ZipFile` 打不开它们会抛 ZipException，
- * 旧逻辑把它当成「压缩包损坏」，于是删掉整个文件重新下一遍。
- * 实测一个 203MB 的 .rar 下完后被判定损坏、重下，用户感知就是「下完了又从头发一遍」。
- */
 private val ZIP_LIKE_EXTENSIONS = listOf(
     ".zip", ".apk", ".apks", ".xapk", ".jar", ".xlsx", ".docx", ".pptx", ".epub"
 )
 
-/** 超过该大小的压缩包跳过全量 CRC 校验，避免校验本身耗时过长。 */
 private const val MAX_VERIFY_BYTES = 512L * 1024 * 1024
 
-/** 全局限速器：所有任务共享一份配额。 */
 private class RateLimiter(private val limitProvider: () -> Long) {
     private val lock = Object()
     private var windowStart = System.currentTimeMillis()
     private var windowBytes = 0L
 
-    /**
-     * 缓存限速值。
-     *
-     * `limitProvider` 读的是 SharedPreferences，它内部有锁；而这里是**每读满一个缓冲块就调一次**，
-     * 128 路并发时每秒上万次全局锁争用，光这一项就能吃掉几 MB/s 的吞吐。缓存 1 秒足够。
-     */
     @Volatile private var cachedLimit = -1L
     @Volatile private var cachedAt = 0L
 
@@ -332,37 +227,19 @@ private class RateLimiter(private val limitProvider: () -> Long) {
     }
 }
 
-/**
- * HTTP 传输：OkHttp，**强制 HTTP/1.1**。
- *
- * 为什么不能用 HTTP/2：夸克/UC 的 CDN 是「按 TCP 连接」限速的，
- * 而 OkHttp 的 HTTP/2 会把同主机的几百个 Range 请求多路复用到 5 条以内的 TCP 上，
- * 于是几百个分片共享 5 条连接的配额 —— 实测掉到 99KB/s（每条约 20KB/s）。
- * 走 HTTP/1.1 时每个并发分片各自一条 TCP，才对应 Windows 版「一个分片一条连接」的模型。
- * 同时 H2 的 64KB 流控窗口在几百个流上会造成严重队头阻塞。
- * 302 跳转仍由 OkHttp 保留 Range / Cookie / Referer，不会落回 HttpURLConnection 丢头的老坑。
- */
 private val httpClient: okhttp3.OkHttpClient by lazy {
     okhttp3.OkHttpClient.Builder()
         .connectTimeout(15, java.util.concurrent.TimeUnit.SECONDS)
-        // 30 秒而不是 15 秒：慢 CDN 的分片经常"建连很快、吐数据很慢"，
-        // 15 秒读超时会把还在正常吐字节的连接判死，日志里那些「HTTP 206 重试」就是这么来的。
         .readTimeout(30, java.util.concurrent.TimeUnit.SECONDS)
         .writeTimeout(30, java.util.concurrent.TimeUnit.SECONDS)
         .followRedirects(true)
         .followSslRedirects(true)
         .retryOnConnectionFailure(true)
-        // 连接池按用户上限开足，不再设置任何固定路数天花板。
-        // 池子只是「允许同时存在多少条连接」，没那么多并发时不会预占内存。
         .connectionPool(okhttp3.ConnectionPool(MAX_CHUNK_THREADS, 5, java.util.concurrent.TimeUnit.MINUTES))
-        // ⚠️ 关键：OkHttp 的 Dispatcher 默认只允许 64 个在途请求、同主机 5 个，
-        // 同步 execute() 也受这个限制。不开大的话，即使分片数和连接池都放开，
-        // 第 65 个请求仍会在队列里排队，表现为「并发上不去」。
         .dispatcher(okhttp3.Dispatcher().apply {
             maxRequests = MAX_CHUNK_THREADS
             maxRequestsPerHost = MAX_CHUNK_THREADS
         })
-        // 只走 HTTP/1.1：每个分片独占一条 TCP，避免几百个 Range 复用到 5 条连接后被按连接限速
         .protocols(listOf(okhttp3.Protocol.HTTP_1_1))
         .build()
 }
@@ -382,20 +259,16 @@ private fun buildRequest(
     return builder.build()
 }
 
-/** 换链后让在途分片断流重连的信号（不计入失败次数）。 */
 private class ReconnectSignal : RuntimeException("link-switched")
 
-/** 「这条连接太慢，换一条」——零退避、不计失败次数（对齐 Windows SlowReconnectException）。 */
 private class SlowReconnectSignal(val bps: Double) : RuntimeException("slow-reconnect")
 
-/** 单个分片的慢连接观察窗口状态（跨重连保留）。 */
 private class ChunkWatch {
     var windowStart = System.currentTimeMillis()
     var windowBytes = 0L
     var speedReconnects = 0
 }
 
-/** 中位数（对齐 Windows SlowWatchdog.Median）：不受少数快连接拉高的影响。 */
 private fun medianOf(values: List<Double>): Double {
     if (values.isEmpty()) return 0.0
     val sorted = values.map { if (it > 0) it else 0.0 }.sorted()
@@ -403,21 +276,12 @@ private fun medianOf(values: List<Double>): Double {
     return if (n % 2 == 1) sorted[n / 2] else (sorted[n / 2 - 1] + sorted[n / 2]) / 2.0
 }
 
-/**
- * 判慢后是否值得断开重连（对齐 Windows SlowWatchdog.ShouldReconnect）：
- * 已下完不换；窗口内 0 字节（彻底挂死）必换；否则按当前速度还要下超过重连成本才换。
- */
 private fun worthReconnect(bps: Double, remainingBytes: Long, costMs: Long): Boolean {
     if (remainingBytes <= 0) return false
     if (bps <= 0) return true
     return remainingBytes * 1000.0 / bps > costMs
 }
 
-/**
- * 全应用连接许可：不管有多少个任务、每个任务开多少片，同时在途的 HTTP 连接都不超过上限。
- * 拿不到许可的 worker 在这里睡眠等待，不会创建新的 OkHttp 连接；这样 UI 的进度回调量
- * 和线程切换次数都被压住，几十个任务同时跑也不会把前端卡死。
- */
 private class ConnectionLimiter(private val limitProvider: () -> Int) {
     @Volatile private var limit = limitProvider().coerceAtLeast(1)
     private val lock = Object()
@@ -472,7 +336,6 @@ private fun probeUrl(url: String, headers: Map<String, String>): ProbeResult {
     }
 }
 
-/** 服务器忽略 Range（对分片请求返回 200 全量体），需要退回单连接整文件下载。 */
 private class RangeUnsupportedException : java.io.IOException("服务器不支持分段下载")
 
 private fun parseContentRangeStart(header: String?): Long {
@@ -485,7 +348,6 @@ private fun parseContentRangeStart(header: String?): Long {
     return rest.substring(0, dash).trim().toLongOrNull() ?: -1
 }
 
-/** 并发安全落盘：FileChannel 定位写（pwrite）不动通道读写位置。 */
 private fun writeAt(channel: FileChannel, buffer: ByteArray, length: Int, position: Long) {
     val bb = ByteBuffer.wrap(buffer, 0, length)
     var pos = position
@@ -496,10 +358,6 @@ private fun writeAt(channel: FileChannel, buffer: ByteArray, length: Int, positi
     }
 }
 
-/**
- * 下载引擎（移植自项目内旧版安卓实现）：
- * 手动重定向 + Range 探测 + 分片并发 + FileChannel 定位写 + 断点续传 + 换链 + 完整性校验。
- */
 class DownloadManager(private val context: Context) {
 
     private val _tasks = MutableStateFlow<List<TaskInfo>>(emptyList())
@@ -509,13 +367,26 @@ class DownloadManager(private val context: Context) {
     private val monitorScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var monitorStarted = false
     private val notified = ConcurrentHashMap.newKeySet<String>()
+    private val wifiPausedIds = ConcurrentHashMap.newKeySet<String>()
+
+    private fun isOnWifi(): Boolean {
+        return try {
+            val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE)
+                as android.net.ConnectivityManager
+            val n = cm.activeNetwork ?: return false
+            val caps = cm.getNetworkCapabilities(n) ?: return false
+            caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_WIFI) ||
+                caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_ETHERNET)
+        } catch (_: Exception) {
+            true
+        }
+    }
 
     private val limiter = RateLimiter { settings.maxTotalSpeedKB * 1024 }
     private val connectionLimiter = ConnectionLimiter { settings.globalConnectionLimit }
 
     private val settings get() = AppContext.settingsStore
 
-    /** 设置页改动全局连接上限后立即生效，不必等下一次任务启动。 */
     fun refreshConnectionLimit() {
         connectionLimiter.refresh()
         rebalanceConnections()
@@ -534,15 +405,80 @@ class DownloadManager(private val context: Context) {
                 .apply { mkdirs() }
         }
 
-    // ---------------- 对外 API ----------------
 
     fun enqueue(task: DownloadTask) {
         if (runners.any { it.spec.id == task.id }) return
-        val runner = Runner(task, targetFileOf(task).absolutePath)
+        val target = targetFileOf(task)
+        val runner = Runner(task, target.absolutePath)
         runners.add(runner)
         ensureMonitor()
+        if (settings.conflictPolicy == 2 && target.exists()) {
+            runner.state = DownloadState.Failed
+            runner.error = "同名文件已存在，按冲突策略「跳过」"
+            LogStore.i("Download", "冲突跳过：${task.name}")
+            publish()
+            return
+        }
+        if (task.size > 0) {
+            val avail = runCatching { downloadDir.usableSpace }.getOrDefault(Long.MAX_VALUE)
+            if (avail < task.size) {
+                runner.state = DownloadState.Failed
+                runner.error = "磁盘空间不足：需要 ${task.size / 1024 / 1024} MB，可用 ${avail / 1024 / 1024} MB"
+                LogStore.w("Download", "磁盘空间不足：${task.name} 需要 ${task.size}，可用 $avail")
+            }
+        }
         publish()
         LogStore.i("Download", "任务入队：${task.name}（${task.size / 1024}KB，${task.panKind.name}）")
+    }
+
+    fun setPriority(id: String, priority: Int) {
+        val r = runners.firstOrNull { it.spec.id == id } ?: return
+        r.spec = r.spec.copy(priority = priority.coerceIn(-1, 2))
+        publish(force = true)
+    }
+
+    fun setTaskSpeedLimit(id: String, kb: Int) {
+        val r = runners.firstOrNull { it.spec.id == id } ?: return
+        r.spec = r.spec.copy(maxSpeedKB = kb.coerceAtLeast(0))
+        publish(force = true)
+    }
+
+    fun pauseAllActive() {
+        runners.filter { it.state == DownloadState.Running || it.state == DownloadState.Pending }
+            .forEach { it.pause() }
+        publish(force = true)
+    }
+
+    fun resumeAllInactive() {
+        runners.filter { it.state == DownloadState.Paused || it.state == DownloadState.Failed }
+            .forEach { it.resume() }
+        publish(force = true)
+    }
+
+    private fun classifySubFor(fileName: String): String? {
+        val ext = fileName.substringAfterLast('.', "").lowercase()
+        if (ext.isNotEmpty()) {
+            for (rule in settings.customRules.split(',')) {
+                val parts = rule.split(':')
+                if (parts.size == 2 && parts[0].trim().lowercase() == ext && parts[1].trim().isNotEmpty()) {
+                    return parts[1].trim().replace(Regex("[\\\\/:*?\"<>|]"), "_")
+                }
+            }
+        }
+        return classifySubOf(fileName)
+    }
+
+    fun repairBrokenTasks(): Int {
+        var fixed = 0
+        for (r in runners.toList()) {
+            if (r.state != DownloadState.Failed) continue
+            runCatching { ResumeStore.clear(r.targetPath) }
+            r.resume()
+            fixed++
+        }
+        LogStore.i("Download", "一键修复：清理并重试 $fixed 个失败任务")
+        publish(force = true)
+        return fixed
     }
 
     fun pause(id: String) = runners.firstOrNull { it.spec.id == id }?.pause()
@@ -557,10 +493,6 @@ class DownloadManager(private val context: Context) {
         publish(force = true)
     }
 
-    /**
-     * 启动时恢复上次的任务列表（不依赖内存）。
-     * 未完成的按原状态回到队列：之前在跑的继续跑，暂停的保持暂停，已完成的只留记录。
-     */
     fun restore() {
         val saved = TaskStore.loadAll()
         if (saved.isEmpty()) return
@@ -597,7 +529,6 @@ class DownloadManager(private val context: Context) {
         }
     }
 
-    /** 把任务列表写盘；[force] 为 false 时 2 秒内最多写一次，避免高频 IO。 */
     private fun persist(force: Boolean = false) {
         val now = System.currentTimeMillis()
         if (!force && now - lastPersistAt < 2_000L) return
@@ -623,17 +554,12 @@ class DownloadManager(private val context: Context) {
         monitorScope.launch { TaskStore.saveAll(snapshot) }
     }
 
-    // ---------------- 调度 ----------------
 
-    /**
-     * 全局连接额度分配：保底 + 按「剩余字节数」加权。
-     *
-     * - 每个运行中的任务先拿保底，避免小文件只剩 1～2 路拖尾；
-     * - 剩下的额度按剩余字节数比例分给大文件，大文件快下完时会自动让位；
-     * - applyGlobalCap 只收紧全局限制造成的天花板，不会覆盖自适应主动收缩的结果。
-     */
     private fun rebalanceConnections() {
-        val active = runners.filter { it.state == DownloadState.Running }
+        val active = runners.filter {
+            it.state == DownloadState.Running &&
+                it.spec.panKind != PanKind.Ftp && it.spec.panKind != PanKind.Sftp
+        }
         if (active.isEmpty()) return
         val limit = settings.globalConnectionLimit.coerceAtLeast(1)
         val floor = minOf(16, maxOf(1, limit / active.size))
@@ -655,9 +581,40 @@ class DownloadManager(private val context: Context) {
             while (true) {
                 try {
                     val limit = settings.concurrentTasks.coerceAtLeast(1)
-                    val running = runners.count { it.state == DownloadState.Running }
-                    if (running < limit) {
-                        runners.firstOrNull { it.state == DownloadState.Pending }?.start()
+                    val wifiBlocked = settings.wifiOnlyDownload && !isOnWifi()
+                    if (wifiBlocked) {
+                        val waiting = runners.filter {
+                            it.state == DownloadState.Running || it.state == DownloadState.Pending
+                        }
+                        waiting.forEach {
+                            wifiPausedIds.add(it.spec.id)
+                            it.pause()
+                        }
+                        if (waiting.isNotEmpty()) {
+                            LogStore.i("Download", "仅 WiFi 下载：当前不是 WiFi，暂停 ${waiting.size} 个任务")
+                        }
+                    } else {
+                        if (wifiPausedIds.isNotEmpty()) {
+                            val ids = wifiPausedIds.toList()
+                            wifiPausedIds.clear()
+                            var resumed = 0
+                            ids.forEach { id ->
+                                val r = runners.firstOrNull { it.spec.id == id }
+                                if (r != null && r.state == DownloadState.Paused) {
+                                    r.resume()
+                                    resumed++
+                                }
+                            }
+                            if (resumed > 0) {
+                                LogStore.i("Download", "WiFi 已恢复，继续 $resumed 个任务")
+                            }
+                        }
+                        val running = runners.count { it.state == DownloadState.Running }
+                        if (running < limit) {
+                            runners.filter { it.state == DownloadState.Pending }
+                                .maxByOrNull { it.spec.priority }
+                                ?.start()
+                        }
                     }
                     rebalanceConnections()
                     publish()
@@ -676,13 +633,17 @@ class DownloadManager(private val context: Context) {
         persist(force)
     }
 
-    // ---------------- 文件命名 ----------------
 
     private fun targetFileOf(task: DownloadTask): File {
-        val dir = downloadDir
+        val root = downloadDir
+        val rel = sanitizeRelativeDir(task.relativeDir)
+        val dir = if (rel.isEmpty()) root else File(root, rel).also { it.mkdirs() }
         var name = task.name.ifBlank { "download_${task.id.take(8)}" }
         name = name.replace(Regex("[\\\\/:*?\"<>|]"), "_")
-        var f = File(dir, name)
+        val first = File(dir, name)
+        val policy = settings.conflictPolicy
+        if (!first.exists() || policy == 1 || policy == 2) return first
+        var f = first
         var n = 1
         while (f.exists() && f.length() != task.size) {
             val dot = name.lastIndexOf('.')
@@ -694,61 +655,77 @@ class DownloadManager(private val context: Context) {
         return f
     }
 
-    /**
-     * 每个任务的并发分片数：网盘线程数与分片并发上限取小。
-     *
-     * 不再有速度档位天花板，用户填多少就用多少。
-     *
-     * ⚠️ 这里**不能**用 `settings.concurrentTasks` 做除数：
-     * 那是「同时下载几个文件」，跟「每个文件开几路连接」是两回事。
-     * 用户把并发任务数调到 99（几乎不限）时，
-     * 「堆大小 / 同时任务数 / 每片缓冲」会把单文件并发压到下限 8 路，
-     * 表现为「下载时只有八路」——这是实测踩过的坑。
-     *
-     * ⚠️ 也不再按堆大小算 memCap 硬上限：那会让用户设的高并发被悄悄砍掉。
-     * 这里完全跟随用户设定，只保留 1 这个物理下限。
-     */
+    private fun sanitizeRelativeDir(raw: String): String {
+        if (raw.isBlank()) return ""
+        val bad = Regex("[\\\\/:*?\"<>|\\x00-\\x1F]")
+        return raw.split('/', '\\')
+            .map { it.trim().replace(bad, "_") }
+            .filter { it.isNotEmpty() && it != "." && it != ".." }
+            .take(10)
+            .joinToString("/")
+    }
+
+    fun cleanExpiredFiles(days: Int): Int {
+        if (days <= 0) return 0
+        val cutoff = System.currentTimeMillis() - days * 24L * 3600_000L
+        var removed = 0
+        for (r in runners.toList()) {
+            if (r.state != DownloadState.Completed) continue
+            val candidates = buildList {
+                add(File(r.targetPath))
+                val saved = r.savedPath
+                if (saved.isNotEmpty()) {
+                    add(
+                        if (saved.startsWith("/")) File(saved)
+                        else File(android.os.Environment.getExternalStorageDirectory(), saved)
+                    )
+                }
+            }.distinctBy { it.absolutePath }
+            for (file in candidates) {
+                if (!file.exists()) continue
+                if (file.lastModified() >= cutoff) continue
+                if (runCatching { file.delete() }.getOrDefault(false)) removed++
+            }
+        }
+        LogStore.i("Download", "清理过期文件：$removed 个（保留 $days 天）")
+        return removed
+    }
+
     private fun threadsFor(task: DownloadTask): Int {
         val want = minOf(settings.threadsOf(task.panKind.name), settings.hddThreads)
         return want.coerceIn(1, MAX_CHUNK_THREADS)
     }
 
-    // ---------------- 单个任务 ----------------
 
-    private inner class Runner(val spec: DownloadTask, val targetPath: String) {
+    private inner class Runner(var spec: DownloadTask, val targetPath: String) {
+        private val taskLimiter = RateLimiter { spec.maxSpeedKB * 1024L }
+
+        private fun taskLimited(n: Int): Int {
+            if (spec.maxSpeedKB <= 0) return n
+            return taskLimiter.acquire(n)
+        }
         @Volatile var state: DownloadState = DownloadState.Pending
         @Volatile var total: Long = spec.size
         @Volatile var downloaded: Long = 0
         @Volatile var speed: Long = 0
         @Volatile var error: String = ""
 
-        /** 完成后最终的可见路径（公共下载目录或应用目录）。 */
         @Volatile var savedPath: String = ""
 
         @Volatile private var url: String = spec.url
         @Volatile private var headers: Map<String, String> = spec.headers
 
-        /** 换链代数：变化后在途分片断流重连（对应 Windows 的 RequestReconnectUnfinished）。 */
         @Volatile private var linkGeneration = 0
 
-        /** 本轮峰值 / 全局峰值 / 平滑速度，对应 Windows 的 peakBps / globalPeakBps / DisplaySpeed。 */
         private var peakBps = 0.0
         private var globalPeakBps = 0.0
         private var smoothBps = 0.0
         private var peakSmoothBps = 0.0
 
-        /** 上一次速度采样的时刻，用来算真实 dt（tick 会抖动，固定除数会虚高）。 */
         private var lastSpeedAt = System.currentTimeMillis()
 
-        /** 平滑后的瞬时速度，UI 直接显示这个，避免数字乱跳。 */
         private var speedEma = 0.0
 
-        /**
-         * 每条 worker 线程复用同一份缓冲。
-         *
-         * 不能用 `ThreadLocal.withInitial`：那是 API 26 的 API，本项目 minSdk 24。
-         * 复用还能顺带消掉「每次分片重试都重新分配 384KB」带来的 GC 抖动。
-         */
         private val ioBuffer = object : ThreadLocal<ByteArray>() {
             override fun initialValue(): ByteArray = ByteArray(IO_BUFFER_BYTES)
         }
@@ -756,7 +733,6 @@ class DownloadManager(private val context: Context) {
             override fun initialValue(): ByteArray = ByteArray(WRITE_BATCH_BYTES)
         }
 
-        /** 换链后请求「重开慢启动闸门」，让分片分批重连而不是同时握手。 */
         @Volatile private var gateResetRequested = false
         private var lastEvalAt = 0L
         private var lastEvalBytes = 0L
@@ -764,21 +740,16 @@ class DownloadManager(private val context: Context) {
         private var roundStartAt = 0L
         private var nextHealAt = 0L
 
-        /** 直链池：单向消费，用完才重新取（Windows 定稿策略）。 */
         private val linkPool = java.util.concurrent.CopyOnWriteArrayList<String>()
         private var poolCursor = 0
 
-        /** 在途请求，换链时统一 cancel，做到「全部未完成分片断流重连」。 */
         private val activeCalls: MutableSet<okhttp3.Call> =
             java.util.Collections.newSetFromMap(java.util.concurrent.ConcurrentHashMap())
 
-        /** 各在途分片本轮窗口速度（字节/秒），用于算中位数判慢线。 */
         private val chunkBps = ConcurrentHashMap<Long, Double>()
 
-        /** 由同伴中位数推出的动态判慢线；0 = 本轮还没有样本。 */
         @Volatile private var dynamicFloorBps = 0.0
 
-        /** 收尾期标记：在飞分片很少时抬高换连接门槛。 */
         @Volatile private var endgameNow = false
 
         init {
@@ -804,63 +775,39 @@ class DownloadManager(private val context: Context) {
         private val paused = AtomicBoolean(false)
         private val cancelled = AtomicBoolean(false)
         private val runningFlag = AtomicBoolean(false)
+        @Volatile private var remoteInput: InputStream? = null
         private var refreshUsed = 0
 
-        /**
-         * 换链互斥。
-         *
-         * 一次换链会 cancel 掉所有在途连接，如果几十个分片同时判定"该换链"，
-         * 它们会互相把对方刚重连好的连接打断，吞吐永远起不来。
-         * 这里保证同一时刻只有一个分片在执行换链，其余分片等链路变更后原地重连。
-         */
         private val healing = AtomicBoolean(false)
 
-        /** 上一次换链的时间戳，用于冷却。 */
         @Volatile private var lastHealAt = 0L
 
-        // ---------------- 详情面板统计 ----------------
 
-        /** 正在飞的分片数（真正持有连接的 worker 数，不是线程池大小）。 */
         private val activeChunks = AtomicLong(0)
 
-        /** 在飞分片对象（start → chunk）：收尾切分要拿到它改 end。 */
         private val activeChunkMap = ConcurrentHashMap<Long, ResumeChunk>()
 
-        /** 还活着的 worker 线程数。 */
         private val workerAlive = AtomicLong(0)
 
-        /** 分片总数 / 已完成分片数。 */
         @Volatile private var chunkTotal: Int = 0
         private val chunkDone = AtomicLong(0)
 
-        /** 累计的请求失败次数（不含换链导致的主动断开）。 */
         private val retryCount = AtomicLong(0)
 
-        /** 启动时刻与当时的已下字节，用来算平均速度。 */
         @Volatile private var startedAt: Long = 0L
         @Volatile private var bytesAtStart: Long = 0L
 
-        /**
-         * 暂停区间不参与「已用时间 / 平均速度」。
-         * pausedTotalMs 是已经结算过的暂停时长；pausedAt 是当前这次暂停的开始时刻。
-         * 这样暂停时平均速度会被冻结，而不是随着墙钟时间继续下降。
-         */
         @Volatile private var pausedTotalMs: Long = 0L
         @Volatile private var pausedAt: Long = 0L
 
-        /** 校验阶段的状态文字（"校验通过" / "校验失败" / "跳过"）。 */
         @Volatile private var verifyState: String = ""
 
-        /** 任务进入终态的时刻：完成后「已用时间/平均速度」必须冻结，否则会一直往上飘。 */
         @Volatile private var finishedAt: Long = 0L
 
-        /** 当前使用的下载节点主机名，详情页直接展示，排障时一眼看出换到哪台机器了。 */
         @Volatile private var currentHost: String = ""
 
-        /** 最近 60 个速度采样（每 4 秒一个），给详情页画曲线。 */
         private val speedHistory = java.util.concurrent.ConcurrentLinkedQueue<Long>()
 
-        /** 服务器忙的连续次数（503/429），用于决定"先退避"还是"该换链"。 */
         @Volatile private var busyStreak = 0
 
         private fun pushSpeedSample(v: Long) {
@@ -868,11 +815,6 @@ class DownloadManager(private val context: Context) {
             while (speedHistory.size > 60) speedHistory.poll()
         }
 
-        /**
-         * 把上次运行保存的统计填回来。
-         * 不填的话，重启后详情面板里「平均速度 / 节点 / 校验结果 / 速度曲线」全是空的，
-         * 用户会以为数据丢了。
-         */
         fun applyRestoredStats(s: TaskStore.Snapshot) {
             if (s.savedPath.isNotEmpty()) savedPath = s.savedPath
             if (s.chunkTotal > 0) chunkTotal = s.chunkTotal
@@ -884,9 +826,6 @@ class DownloadManager(private val context: Context) {
             if (s.peakSpeed > 0) globalPeakBps = s.peakSpeed.toDouble()
             s.speedHistory.forEach { pushSpeedSample(it) }
             if (s.elapsedMs > 0) {
-                // 反推起点，让「已用时间 / 平均速度」在重启后仍然自洽。
-                // 注意这里恢复的是「有效运行时间」，所以暂停中的任务要把起点再往前推一段，
-                // 让当前暂停区间从 elapsed 里被扣掉，界面看到的值与上次保存的一致。
                 val now = System.currentTimeMillis()
                 startedAt = now - s.elapsedMs
                 bytesAtStart = (s.downloaded - s.avgSpeed * (s.elapsedMs / 1000.0))
@@ -902,7 +841,6 @@ class DownloadManager(private val context: Context) {
         }
 
         fun snapshot(): TaskInfo {
-            // 终态第一次被取快照时记下结束时间，之后「已用时间」不再增长
             if (finishedAt == 0L && (state == DownloadState.Completed ||
                     state == DownloadState.Failed || state == DownloadState.Canceled)
             ) {
@@ -930,7 +868,6 @@ class DownloadManager(private val context: Context) {
             )
         }
 
-        /** 已用时间：只累计真正在跑的时间，暂停区间扣除，结束后停在 finishedAt。 */
         private fun elapsedMs(): Long {
             if (startedAt <= 0) return 0
             val end = if (finishedAt > 0) finishedAt else System.currentTimeMillis()
@@ -939,20 +876,17 @@ class DownloadManager(private val context: Context) {
             return (end - startedAt - pauseMs).coerceAtLeast(0)
         }
 
-        /** 按有效运行时间算平均速度：暂停时字节和时间都不动，数值不会一路往下掉。 */
         private fun avgSpeed(): Long {
             if (startedAt <= 0) return 0
             val sec = (elapsedMs() / 1000.0).coerceAtLeast(0.5)
             return ((downloaded - bytesAtStart) / sec).toLong().coerceAtLeast(0)
         }
 
-        /** 进入暂停：冻结当前运行段；重复暂停不会重复计时。 */
         private fun pauseClock() {
             val now = System.currentTimeMillis()
             if (startedAt > 0 && pausedAt == 0L && finishedAt == 0L) pausedAt = now
         }
 
-        /** 离开暂停：把暂停区间结算掉，并让失败后重试的任务重新计时。 */
         private fun resumeClock() {
             val now = System.currentTimeMillis()
             if (pausedAt > 0) {
@@ -963,49 +897,125 @@ class DownloadManager(private val context: Context) {
         }
 
         fun start() {
-            // 冷却期间 monitor 会反复调用 start()，这里直接忽略
             if (paused.get()) return
             if (!runningFlag.compareAndSet(false, true)) return
-            // 恢复计时：结算暂停区间；失败后重试也要把终态冻结时间清掉，
-            // 否则「继续」后平均速度会一直停在失败那一刻。
             resumeClock()
             state = DownloadState.Running
             paused.set(false)
             cancelled.set(false)
             error = ""
-            // 恢复/新启动时立刻参与全局分配，不等下一次 400ms 调度，避免沿用暂停前的旧额度
             rebalanceConnections()
-            Thread({ runEngine() }, "gezi-task-${spec.id.take(8)}").start()
+            if (spec.panKind == PanKind.Ftp || spec.panKind == PanKind.Sftp) {
+                Thread({ runRemoteEngine() }, "gezi-remote-${spec.id.take(8)}").start()
+            } else {
+                Thread({ runEngine() }, "gezi-task-${spec.id.take(8)}").start()
+            }
         }
 
-        /**
-         * 暂停。
-         *
-         * 原实现只置 `paused = true`，但引擎线程还在跑、runningFlag 还是 true：
-         * 于是 resume() → start() 被 `runningFlag.compareAndSet(false, true)` 挡掉，
-         * 表现为「暂停后再点继续没有反应」。
-         *
-         * 现在：置 paused 断流（worker 会自行退出），并在后台等引擎真正收尾后
-         * 复位 runningFlag，让「继续」能从干净状态重启。
-         *
-         * 注意：等待必须放到后台线程 —— 这个方法是在主线程被 UI 调用的，
-         * 在这里同步等待会卡住界面。
-         */
+        private fun runRemoteEngine() {
+            LogStore.i("Download", "开始远程下载：${spec.name}（${spec.panKind.name}）")
+            try {
+                val targetFile = File(targetPath)
+                targetFile.parentFile?.mkdirs()
+                val offset = if (targetFile.exists()) targetFile.length() else 0L
+                val knownTotal = runCatching {
+                    when (spec.panKind) {
+                        PanKind.Ftp -> FtpRemote.size(spec.url)
+                        PanKind.Sftp -> SftpRemote.size(spec.url)
+                        else -> null
+                    }
+                }.getOrNull()
+                if (knownTotal != null && knownTotal > 0) total = knownTotal
+                downloaded = offset
+                speed = 0
+                if (knownTotal == null || knownTotal <= 0 || offset < knownTotal) {
+                    val input = when (spec.panKind) {
+                        PanKind.Ftp -> FtpRemote.openStream(spec.url, offset)
+                        PanKind.Sftp -> SftpRemote.openStream(spec.url, offset)
+                        else -> throw IllegalStateException("不支持的远程协议")
+                    }
+                    remoteInput = input
+                    input.use { inp ->
+                        FileOutputStream(targetFile, true).use { out ->
+                            val buf = ByteArray(256 * 1024)
+                            val speedBytes = AtomicLong(0)
+                            var lastTick = System.currentTimeMillis()
+                            while (true) {
+                                if (cancelled.get() || paused.get()) {
+                                    state = if (paused.get()) DownloadState.Paused else DownloadState.Canceled
+                                    speed = 0
+                                    return
+                                }
+                                val n = inp.read(buf)
+                                if (n <= 0) break
+                                var written = 0
+                                while (written < n) {
+                                    if (cancelled.get() || paused.get()) {
+                                        state = if (paused.get()) DownloadState.Paused else DownloadState.Canceled
+                                        speed = 0
+                                        return
+                                    }
+                                    val chunk = n - written
+                                    val allowed = taskLimited(chunk)
+                                    if (allowed <= 0) continue
+                                    out.write(buf, written, allowed)
+                                    written += allowed
+                                    downloaded += allowed
+                                    speedBytes.addAndGet(allowed.toLong())
+                                    val now = System.currentTimeMillis()
+                                    if (now - lastTick >= 1000) {
+                                        speed = speedBytes.getAndSet(0)
+                                        lastTick = now
+                                    }
+                                }
+                            }
+                            speed = 0
+                        }
+                    }
+                }
+                downloaded = targetFile.length()
+                if (total <= 0) total = downloaded
+                speed = 0
+                finishTask(targetFile)
+            } catch (e: Exception) {
+                speed = 0
+                when {
+                    paused.get() -> {
+                        state = DownloadState.Paused
+                        error = ""
+                    }
+                    cancelled.get() -> state = DownloadState.Canceled
+                    else -> {
+                        state = DownloadState.Failed
+                        error = e.message ?: "远程下载失败"
+                    }
+                }
+                LogStore.w("Download", "远程下载失败：${spec.name} ${e.message}")
+            } finally {
+                remoteInput = null
+                runningFlag.set(false)
+                if (state == DownloadState.Completed) {
+                    LogStore.i("Download", "任务完成：${spec.name} ${downloaded / 1024}KB → $targetPath")
+                    SoundFx.success()
+                } else if (state == DownloadState.Failed) {
+                    SoundFx.error()
+                }
+                publish(force = true)
+            }
+        }
+
         fun pause() {
             if (state == DownloadState.Completed || state == DownloadState.Canceled) return
-            // 先冻结计时，再断流；顺序反了会把断流等待时间算进已用时间。
             pauseClock()
             paused.set(true)
             if (state == DownloadState.Running || state == DownloadState.Pending) {
                 state = DownloadState.Paused
             }
             cancelAllCalls()
-            // 暂停即释放额度：先把自己的连接天花板降到最低，再让其他任务立刻拿回份额
+            closeRemoteInputAsync()
             applyGlobalCap(1)
             rebalanceConnections()
             LogStore.i("Download", "任务已暂停：${spec.name}")
-            // 引擎线程可能正在跑：等它自己收尾（finally 里会复位 runningFlag）。
-            // 超时后就强制复位，否则这一次暂停之后永远无法恢复。
             Thread({
                 val deadline = System.currentTimeMillis() + 3_000L
                 while (runningFlag.get() && System.currentTimeMillis() < deadline) {
@@ -1022,26 +1032,13 @@ class DownloadManager(private val context: Context) {
             }, "gezi-pause-${spec.id.take(8)}").start()
         }
 
-        /**
-         * 恢复。
-         *
-         * 两个坑：
-         * 1. 必须先清掉 paused，否则 start() 第一行 `if (paused.get()) return` 会直接返回；
-         * 2. pause() 的收尾复位跑在后台线程，如果此时 runningFlag 还是 true，
-         *    start() 会被 CAS 挡掉。所以这里要等 pause 收尾后再启动。
-         * 等待放在后台线程完成，主线程只做「标记为待启动」。
-         */
         fun resume() {
             if (state != DownloadState.Paused && state != DownloadState.Failed) return
             paused.set(false)
             cancelled.set(false)
             error = ""
-            // 注意：这里**不**把 state 置成 Pending —— monitor 会把 Pending 的任务
-            // 直接 start()，跟下面的后台线程抢启动（虽然 CAS 能挡住重复启动，
-            // 但顺序不可控）。保持 Paused，等引擎真正起来再改状态。
             LogStore.i("Download", "任务恢复：${spec.name}")
             Thread({
-                // 等 pause() 的收尾把 runningFlag 复位，最多等 3 秒
                 val deadline = System.currentTimeMillis() + 3_000L
                 while (runningFlag.get() && System.currentTimeMillis() < deadline) {
                     try {
@@ -1055,10 +1052,8 @@ class DownloadManager(private val context: Context) {
                     LogStore.w("Download", "恢复前强制复位运行标记：${spec.name}")
                 }
                 if (paused.get() || cancelled.get()) return@Thread
-                // 交给 start() 之前先脱离 Paused，UI 才能显示「下载中」而不是一直「已暂停」
                 state = DownloadState.Pending
                 start()
-                // start() 里已经重分配一次；这里再兜底一次，确保恢复瞬间额度已按剩余大小重算
                 rebalanceConnections()
             }, "gezi-resume-${spec.id.take(8)}").start()
         }
@@ -1067,8 +1062,17 @@ class DownloadManager(private val context: Context) {
             cancelled.set(true)
             paused.set(false)
             if (state != DownloadState.Completed) state = DownloadState.Canceled
+            closeRemoteInputAsync()
             applyGlobalCap(1)
             rebalanceConnections()
+        }
+
+        private fun closeRemoteInputAsync() {
+            if (spec.panKind != PanKind.Ftp && spec.panKind != PanKind.Sftp) return
+            val inp = remoteInput ?: return
+            Thread({
+                try { inp.close() } catch (_: Exception) {}
+            }, "gezi-remote-close-${spec.id.take(6)}").start()
         }
 
         private fun runEngine() {
@@ -1084,7 +1088,6 @@ class DownloadManager(private val context: Context) {
                     var probeTry = 0
                     while ((probe.status == 401 || probe.status == 403 || probe.status == 412) && probeTry < 3) {
                         LogStore.w("Download", "探测返回 ${probe.status}，续期请求头并换链（第 ${probeTry + 1} 次）")
-                        // 401/403 常见于 Cookie 过期：先续期请求头，再换链
                         if (probe.status == 401 || probe.status == 403) {
                             spec.headerRefresher?.invoke()?.let { headers = it }
                         }
@@ -1140,7 +1143,6 @@ class DownloadManager(private val context: Context) {
             }
         }
 
-        /** 完成后：严格哈希校验 + 清理云盘转存副本。 */
         private fun finishTask(file: File) {
             if (settings.strictVerify || spec.forceVerify) {
                 val mismatch = verifyHash(file)
@@ -1168,10 +1170,33 @@ class DownloadManager(private val context: Context) {
             downloaded = file.length()
             speed = 0
 
-            // 默认落到公共下载目录（Android 10+ 无需存储权限）；失败就保留在应用目录
             if (settings.publicDownloads && settings.downloadDir.isEmpty()) {
-                val public = PublicSaver.saveToPublic(context, file, file.name)
+                val rel = sanitizeRelativeDir(spec.relativeDir)
+                val cls = if (settings.autoClassify) classifySubFor(file.name) else null
+                val sub = when {
+                    rel.isNotEmpty() && cls != null -> "$rel/$cls"
+                    rel.isNotEmpty() -> rel
+                    else -> cls
+                }
+                val public = PublicSaver.saveToPublic(context, file, file.name, sub)
                 if (public != null) savedPath = public
+            } else if (settings.autoClassify) {
+                val classified = classifyIntoSubdir(file)
+                if (classified != null) savedPath = classified.absolutePath
+            }
+        }
+
+        private fun classifyIntoSubdir(file: File): File? {
+            if (!file.exists()) return null
+            val sub = classifySubFor(file.name) ?: return null
+            return try {
+                val dir = File(file.parentFile, sub)
+                if (!dir.exists() && !dir.mkdirs()) return null
+                val dest = File(dir, file.name)
+                if (dest.exists()) return null
+                if (file.renameTo(dest)) dest else null
+            } catch (_: Exception) {
+                null
             }
         }
 
@@ -1198,12 +1223,6 @@ class DownloadManager(private val context: Context) {
             }
         }
 
-        /**
-         * 降速自愈（对齐 Windows FusionDownloader）：
-         * 每 2 秒采样，平滑速度跌破网盘绝对下限、或瞬时跌破本轮峰值 30%，
-         * 连续 3 次（6 秒）且不在换链后 12 秒爬升期，就换下一条链，
-         * 并让所有未完成分片断流重连（热切换，不清进度）。
-         */
         private fun maybeHealSlow() {
             val now = System.currentTimeMillis()
             if (now - lastEvalAt < 2_000L) return
@@ -1218,10 +1237,7 @@ class DownloadManager(private val context: Context) {
 
             val floor = healFloorBps(spec.panKind)
             val inRampUp = now - roundStartAt < 12_000L
-            // 绝对判据：只有本任务曾经跑到过该网盘的下限之上才启用
             val lowAbs = globalPeakBps >= floor && smoothBps < floor
-            // 相对判据：用**平滑峰值**比较，且要求跑到过 1MB/s 以上。
-            // 用 2 秒瞬时值对比峰值会把正常抖动误判成掉速，一误判就全断重连，越换越慢。
             val lowRel = peakSmoothBps >= 1.0 * 1024 * 1024 && smoothBps < peakSmoothBps * 0.3
             val low = !inRampUp && (lowAbs || lowRel)
             lowStreak = if (low) lowStreak + 1 else 0
@@ -1234,11 +1250,8 @@ class DownloadManager(private val context: Context) {
             )
             if (healToNextLink()) {
                 lowStreak = 0
-                // 换链后 60 秒内不再判掉速：全断重连本身有 2~3 秒空窗，
-                // 20 秒一轮会变成「一直在重连」，反而把速度压到几百 KB。
                 nextHealAt = now + 60_000L
             } else {
-                // 换不到链就拉开判定间隔，避免每 6 秒空转
                 lowStreak = 0
                 nextHealAt = now + 60_000L
             }
@@ -1248,21 +1261,14 @@ class DownloadManager(private val context: Context) {
             PanKind.Xunlei -> 512.0 * 1024
             PanKind.Aliyun -> 2.5 * 1024 * 1024
             PanKind.Uc -> 1.5 * 1024 * 1024
-            // GitHub 走公共镜像，本来就不快，阈值定太高会一直误判掉速
             PanKind.GitHub -> 800.0 * 1024
             else -> 5.0 * 1024 * 1024
         }
 
-        /** 累计成功换链次数。 */
         @Volatile private var healCount: Int = 0
 
-        /**
-         * 最近一次因「200 忽略 Range」而强制换链的时刻（整个任务共用）。
-         * 没有这道闸，512 个分片会在同一秒全部判定该换链，互相把对方刚建好的连接打断。
-         */
         private val lastRangeHealAt = AtomicLong(0L)
 
-        /** 全局连接上限分摊到本任务的额度；只收紧，不覆盖自适应收缩结果。 */
         @Volatile private var globalCap: Int = MAX_CHUNK_THREADS
         @Volatile private var activeGate: SlowStartGate? = null
 
@@ -1274,29 +1280,21 @@ class DownloadManager(private val context: Context) {
             if (v < old) {
                 g.capTo(v)
             } else if (v > old && g.ceiling() >= old) {
-                // 之前确实顶在全局额度上（不是自适应主动收缩），才把闲置额度还回来
                 g.raiseTo(minOf(threadsFor(spec), v))
             }
         }
 
-        /** 当前自适应并发上限（gate 是局部变量，这里同步一份给详情页）。 */
         @Volatile private var concurrencyCap: Int = 0
 
-        /** 上一次收缩的时刻与当时的速度，用来判断"收缩到底有没有用"。 */
         private var shrinkAt = 0L
         private var shrinkSpeed = 0.0
 
-        /** 从直链里取主机名，详情页展示用。 */
         private fun hostOf(u: String): String = try {
             java.net.URI(u).host ?: ""
         } catch (_: Exception) {
             ""
         }
 
-        /**
-         * 等别的分片把链换完（最多 6 秒）。
-         * 返回 true 表示链路确实变了，调用方直接原地重连即可，不要自己再换一次。
-         */
         private fun awaitLinkChange(genAtEntry: Int): Boolean {
             val deadline = System.currentTimeMillis() + 6_000L
             while (System.currentTimeMillis() < deadline) {
@@ -1311,23 +1309,16 @@ class DownloadManager(private val context: Context) {
             return linkGeneration != genAtEntry
         }
 
-        /**
-         * 取池里的下一条链；池空则重新取一条。拿到后热切换并让在途分片重连。
-         *
-         * 全程互斥：同一时刻只允许一个分片换链。这样"503 一片、大家一起换"的雪崩不会发生。
-         */
         private fun healToNextLink(force: Boolean = false): Boolean {
             val genAtEntry = linkGeneration
             if (!healing.compareAndSet(false, true)) return awaitLinkChange(genAtEntry)
             try {
-                // 等锁期间别人已经换过链了：链路就是新的，本次不必再换
                 if (linkGeneration != genAtEntry) return true
                 val now = System.currentTimeMillis()
                 if (!force && now - lastHealAt < HEAL_COOLDOWN_MS) return false
                 if (refreshUsed >= MAX_REFRESH) return false
 
                 var next: String? = null
-                // 1) 池内单向消费
                 synchronized(linkPool) {
                     while (poolCursor < linkPool.size) {
                         val candidate = linkPool[poolCursor]
@@ -1338,8 +1329,6 @@ class DownloadManager(private val context: Context) {
                         }
                     }
                 }
-                // 2) 池空：向宿主重新取一条
-                // 🚨 必须带超时：这段跑在监控线程上，取链一旦挂住，整个速度统计和自愈都会停摆
                 if (next == null && spec.refresher != null) {
                     next = try {
                         runBlocking {
@@ -1362,9 +1351,7 @@ class DownloadManager(private val context: Context) {
                     "Download",
                     "换链 #$refreshUsed：已下 $downloaded/${total}，平滑 ${(smoothBps / 1024).toLong()}KB/s，新链 ${next!!.take(60)}"
                 )
-                // 新链配新 Cookie
                 spec.headerRefresher?.invoke()?.let { headers = it }
-                // 全部未完成分片断流，用新链重建
                 linkGeneration++
                 cancelAllCalls()
                 roundStartAt = System.currentTimeMillis()
@@ -1373,7 +1360,6 @@ class DownloadManager(private val context: Context) {
                 peakSmoothBps = 0.0
                 lastEvalBytes = downloaded
                 lastEvalAt = roundStartAt
-                // 重连也要分批：128 条连接同一瞬间重新握手会被 CDN 判成异常流量，越换越慢
                 gateResetRequested = true
                 error = "已切换直链，分片重连中…"
                 return true
@@ -1382,7 +1368,6 @@ class DownloadManager(private val context: Context) {
             }
         }
 
-        // ---------------- 单连接流式下载 ----------------
 
         private fun runStreamDownload(targetFile: File) {
             val tmp = File(targetFile.path + ".part")
@@ -1421,7 +1406,7 @@ class DownloadManager(private val context: Context) {
                             }
                             val n = input.read(buffer)
                             if (n <= 0) break
-                            val allowed = limiter.acquire(n)
+                            val allowed = taskLimited(limiter.acquire(n))
                             out.write(buffer, 0, allowed)
                             downloaded += allowed
                             speedBytes.addAndGet(allowed.toLong())
@@ -1462,12 +1447,10 @@ class DownloadManager(private val context: Context) {
             }
         }
 
-        // ---------------- 分片下载 ----------------
 
         private fun runChunkedDownload(targetFile: File, known: Long) {
             var raf: RandomAccessFile? = null
             try {
-                // 单任务并发还要受全局连接上限约束：不然 64 个任务 × 512 路会直接把前端拖死
                 val effThreads = minOf(threadsFor(spec), globalCap.coerceAtLeast(1))
                 var chunks = ChunkSplitter.split(known, effThreads)
                     .map { ResumeChunk(it.start, it.end, it.start) }
@@ -1482,7 +1465,6 @@ class DownloadManager(private val context: Context) {
                     ResumeStore.clear(targetPath)
                 }
                 downloaded = chunks.sumOf { it.position - it.start }
-                // ---- 详情面板统计初始化 ----
                 chunkTotal = chunks.size
                 chunkDone.set(chunks.count { it.position > it.end }.toLong())
                 if (startedAt == 0L) {
@@ -1523,22 +1505,16 @@ class DownloadManager(private val context: Context) {
                             while (true) {
                                 if (cancelled.get() || paused.get()) break
                                 if (fatal.get() != null) break
-                                // 只有「所有分片都真的下完了」才退出。
-                                // 不能因为队列暂时为空就 break：收尾时切分出来的新片还要靠这些
-                                // 空闲 worker 去接，旧逻辑会让 120 多条连接提前退场，最后 2MB
-                                // 只剩一条连接慢慢磨（实测多耗 110 秒）。
                                 val finished = {
                                     activeChunks.get() <= 0L && chunkDone.get() >= chunkTotal.toLong()
                                 }
                                 if (finished()) break
-                                // 慢启动：先放 1 路确认能通，再 2→4→16→更高 放量
                                 val ok = gate.awaitTurn(w) {
                                     cancelled.get() || paused.get() || fatal.get() != null || finished()
                                 }
                                 if (!ok) break
                                 val chunk = queue.poll()
                                 if (chunk == null) {
-                                    // 队列空了但还有分片在飞：稍等，收尾切分会补片进来
                                     Thread.sleep(80)
                                     continue
                                 }
@@ -1573,7 +1549,6 @@ class DownloadManager(private val context: Context) {
                     ticks++
                     val now = chunks.sumOf { it.position - it.start }
                     downloaded = now
-                    // 周期性落盘分片快照：应用被杀/断电后重启才能从断点继续，而不是从 0 重下
                     val clock = System.currentTimeMillis()
                     if (clock - lastResumeSave >= 5_000L) {
                         lastResumeSave = clock
@@ -1583,8 +1558,6 @@ class DownloadManager(private val context: Context) {
                         }
                     }
 
-                    // 假死抢救：整整 30 秒一个字节都没进来，说明在途连接全挂住了，
-                    // 全部断流重连比等 readTimeout 一轮轮空转快得多。
                     if (now > lastProgressBytes) {
                         lastProgressBytes = now
                         lastProgressAt = clock
@@ -1599,8 +1572,6 @@ class DownloadManager(private val context: Context) {
                         roundStartAt = clock
                         gateResetRequested = true
                     }
-                    // speedBytes 是这一 tick 内的增量。用**真实经过时间**换算，
-                    // 不能拿固定的 400ms 去除：tick 本身有抖动，固定分母会让速度虚高 2~3 倍。
                     val windowBytes = speedBytes.getAndSet(0)
                     val tickNow = System.currentTimeMillis()
                     val dtMs = (tickNow - lastSpeedAt).coerceAtLeast(1L)
@@ -1621,7 +1592,6 @@ class DownloadManager(private val context: Context) {
                         )
                     }
 
-                    // 同伴中位数 → 动态判慢线（对齐 Windows DownloadService 监控任务）
                     val samples = chunkBps.values.toList()
                     if (samples.size >= 2) {
                         val median = medianOf(samples)
@@ -1629,38 +1599,23 @@ class DownloadManager(private val context: Context) {
                     }
                     val inFlight = queue.size + chunkBps.size
                     endgameNow = inFlight <= 2
-                    // 末端拖尾：队列空了就把慢片的后半段切出来给空闲连接
                     if (now < known && queue.size <= 2) {
                         val tails = splitTail(queue, workerCount)
-                        // 必须并入统计列表，否则 downloaded 少算、完成判定会永远差一截
                         if (tails.isNotEmpty()) chunks = chunks + tails
                     }
 
-                    // ---- 自适应并发 ----
-                    // CDN 对瞬时并发是有惩罚的（阿里实测 128 路开局冲到 18MB/s，
-                    // 几秒后被限流塌到 1.2MB/s）。掉到峰值 40% 以下就砍 1/4 并发
-                    // （不打断在跑的连接），让服务器先「降温」。
-                    //
-                    // ⚠️ 但这只是**假设**：真实原因往往是服务端按账号限速，
-                    // 跟并发无关。所以收缩必须可逆，而且要有明确的退出条件，
-                    // 否则会一路砍到下限、再也回不去（实测表现为「只有八路」）。
                     if (ticks % 5 == 0 && now < known) {
                         val cap = gate.ceiling()
                         val peak = peakSmoothBps
                         val remain = known - now
                         val clock = System.currentTimeMillis()
-                        // 收尾期速度下降是必然的（剩几片、连接都空了），这时候收缩毫无意义，
-                        // 反而会把「已经下完」误判成「被限流」。
                         val meaningful = remain > known / 20 &&
                             activeChunks.get() >= maxOf(2, cap / 2)
                         val strained = peak > 2.0 * 1024 * 1024 && smoothBps < peak * 0.4
 
                         if (meaningful && strained && cap > ADAPTIVE_MIN_WORKERS) {
-                            // 收缩后必须观察一段时间再看效果：UC 实测收缩 10 次、并发从 128 砍到 11，
-                            // 速度反而从 1.2MB/s 掉到 400KB/s —— 说明根本不是并发的锅，是账号被限速。
                             if (clock - shrinkAt >= SHRINK_OBSERVE_MS) {
                                 if (shrinkSpeed > 0 && smoothBps < shrinkSpeed * 1.15) {
-                                    // 上一次收缩没有任何收益：回滚，别越砍越慢
                                     gate.restore(effThreads)
                                     LogStore.i(
                                         "Download",
@@ -1684,11 +1639,6 @@ class DownloadManager(private val context: Context) {
                                 }
                             }
                         } else if (cap < effThreads && clock - shrinkAt >= SHRINK_OBSERVE_MS) {
-                            // ---- 回升通道 ----
-                            // 原条件是「速度回到峰值 90%」，但服务端限速时速度**永远**
-                            // 回不到峰值，于是收缩到下限后就再也上不来（实测「只有八路」）。
-                            // 改成：只要当前速度不显著低于收缩时记录的速度，就认为
-                            // 「并发不是瓶颈」，把连接数加回去，让用户自己设定的上限生效。
                             val notWorse = shrinkSpeed <= 0.0 || smoothBps >= shrinkSpeed * 0.9
                             if (notWorse) {
                                 gate.grow(effThreads)
@@ -1704,9 +1654,6 @@ class DownloadManager(private val context: Context) {
                         }
                     }
 
-                    // 放量的推进条件：**按时间**，不按字节进展。
-                    // 原先用「下载字节数增长」当条件，慢速时字节涨得慢，
-                    // 爬坡会长时间卡在低并发（实测表现为「只有几路」）。
                     if (gateResetRequested) {
                         gateResetRequested = false
                         gate.reset()
@@ -1776,15 +1723,11 @@ class DownloadManager(private val context: Context) {
                     if (chunk.position > chunk.end) return
                     var written = 0L
                     var status = 0
-                    // 不能在 inline 的 use{} 里 continue，用这两个标记把后续动作带回 while 主体
                     var rangeHealed = false
                     var rangeRetry = false
                     val gen = linkGeneration
                     val reqUrl = url
                     var call: okhttp3.Call? = null
-                    // 全局连接许可：拿不到就阻塞等待，绝不新开一条连接去挤压主线程。
-                    // 必须拿到许可后才计入「在跑连接」，否则等待中的 worker 也会被 UI 当成连接，
-                    // 各任务一加起来就会超过全局上限。
                     if (!connectionLimiter.acquire { cancelled.get() || paused.get() }) return
                     activeChunks.incrementAndGet()
                     activeChunkMap[chunk.start] = chunk
@@ -1809,10 +1752,6 @@ class DownloadManager(private val context: Context) {
                                     )
                                 }
                                 200 -> {
-                                    // 分片请求被回 200 时响应体是整文件，绝不能写进当前分片。
-                                    // 先当作这条链的边缘节点临时不认 Range：强制换链（跳过冷却），
-                                    // 新链会从当前分片位置续；换不到再原地重试，
-                                    // 只有反复 200 才回退单连接——避免一个分片把 512 路打成个位数。
                                     val now = System.currentTimeMillis()
                                     val prev = lastRangeHealAt.get()
                                     if (now - prev >= 1_000L &&
@@ -1844,11 +1783,9 @@ class DownloadManager(private val context: Context) {
                             continue
                         }
                     } catch (_: ReconnectSignal) {
-                        // 换链了：本片已写入的部分保留，立刻用新链从当前位置续
                         attempt = 0
                         continue
                     } catch (e: SlowReconnectSignal) {
-                        // 慢连接换连接：零退避、不占失败预算，位置保留
                         watch.windowStart = System.currentTimeMillis()
                         watch.windowBytes = 0
                         attempt = 0
@@ -1857,24 +1794,19 @@ class DownloadManager(private val context: Context) {
                         throw e
                     } catch (e: Exception) {
                         if (cancelled.get() || paused.get()) return
-                        // 换链 cancel 掉的请求不当失败处理
                         if (gen != linkGeneration) {
                             attempt = 0
                             continue
                         }
                         written = 0
                         retryCount.incrementAndGet()
-                        // 401/403/412 = 签名或 Cookie 过期，换链才是唯一出路
                         val authExpired = status == 401 || status == 403 || status == 412
-                        // 5xx/429 = CDN 限流或节点抖动，换链大概率还是同一批机器，先原地退避
                         val serverBusy = status == 502 || status == 503 || status == 504 || status == 429
                         if (authExpired) {
-                            // 401/403 多半是 Cookie 过期：先续期请求头，再重取直链
                             if (status == 401 || status == 403) {
                                 spec.headerRefresher?.invoke()?.let { headers = it }
                             }
                             if (healToNextLink()) {
-                                // 直链签名过期：换链后原地重试，不退避
                                 attempt = 0
                                 continue
                             }
@@ -1894,7 +1826,6 @@ class DownloadManager(private val context: Context) {
                         backoff(attempt)
                         continue
                     } finally {
-                        // 先撤销连接计数，再归还许可：界面上各任务之和不会越过全局上限
                         activeChunkMap.remove(chunk.start)
                         activeChunks.decrementAndGet()
                         connectionLimiter.release()
@@ -1906,8 +1837,6 @@ class DownloadManager(private val context: Context) {
                         zeroProgress = 0
                         busyStreak = 0
                     } else {
-                        // 零进展熔断（对齐 Windows StalledChunkRounds）：
-                        // 一条彻底挂死的连接不让它无限重连，歇一会儿再回来，任务本身不停
                         zeroProgress++
                         attempt++
                         if (zeroProgress >= STALL_ROUNDS) {
@@ -1923,23 +1852,14 @@ class DownloadManager(private val context: Context) {
                     }
                 }
             } finally {
-                // 连接计数已随全局许可在内层 finally 归还，这里只清速度样本和完成计数
                 chunkBps.remove(chunk.start)
                 activeChunkMap.remove(chunk.start)
                 if (chunk.position > chunk.end) chunkDone.incrementAndGet()
             }
         }
 
-        /**
-         * 收尾期切分：队列已经空了，但还有几个小尾巴在慢吞吞地跑。
-         * 把它们的剩余段切一半推回队列，交给空闲 worker。
-         * 实测 UC 最后 2MB 单独跑了 110 秒，末端拖尾主要靠这个消掉。
-         *
-         * @return 新切出来的分片，调用方必须并入进度统计，否则完成判定会少算这部分。
-         */
         private fun splitTail(queue: ConcurrentLinkedQueue<ResumeChunk>, workers: Int): List<ResumeChunk> {
             if (queue.size > 2) return emptyList()
-            // 还有空闲 worker 才有意义，否则切出来也没人接
             if (activeChunks.get() >= (workers - 1).coerceAtLeast(1)) return emptyList()
             val candidates = activeChunkMap.values
                 .filter { it.end - it.position >= TAIL_SPLIT_MIN_BYTES }
@@ -1967,7 +1887,6 @@ class DownloadManager(private val context: Context) {
             return created
         }
 
-        /** 可被打断的等待：暂停/取消时立刻返回 false。 */
         private fun sleepInterruptible(totalMs: Long): Boolean {
             var left = totalMs
             while (left > 0) {
@@ -1979,14 +1898,12 @@ class DownloadManager(private val context: Context) {
             return !(cancelled.get() || paused.get())
         }
 
-        /** 本轮生效的判慢线：同伴中位数优先，没有样本时用绝对兜底；都不低于死亡底线。 */
         private fun effectiveSlowFloor(): Double {
             val dynamic = dynamicFloorBps
             val chosen = if (dynamic > 0) dynamic else ABS_SLOW_FLOOR.toDouble()
             return max(chosen, DEATH_FLOOR.toDouble())
         }
 
-        /** 重连成本：收尾期抬高到 5 秒，避免最后几十 KB 反复握手（对齐 Windows EndgameReconnectCostMs）。 */
         private fun reconnectCostMs(): Long = if (endgameNow) 5_000L else 1_000L
 
         private fun readIntoChannel(
@@ -1998,8 +1915,6 @@ class DownloadManager(private val context: Context) {
             watch: ChunkWatch
         ): Long {
             val buffer = ioBuffer.get() ?: ByteArray(IO_BUFFER_BYTES)
-            // 攒批落盘：随机 pwrite 从「每读一块一次」降到「每 256KB 一次」。
-            // 缓冲走 ThreadLocal 复用，不再每次进这个函数都新分配。
             val batch = batchBuffer.get() ?: ByteArray(WRITE_BATCH_BYTES)
             var batchLen = 0
             var batchStart = chunk.position
@@ -2022,7 +1937,7 @@ class DownloadManager(private val context: Context) {
                     val n = input.read(buffer)
                     if (n <= 0) return written
                     val len = if (n.toLong() > room) room.toInt() else n
-                    val allowed = limiter.acquire(len)
+                    val allowed = taskLimited(limiter.acquire(len))
                     if (allowed <= 0) continue
 
                     if (batchLen + allowed > batch.size) flushBatch()
@@ -2033,7 +1948,6 @@ class DownloadManager(private val context: Context) {
                     speedBytes.addAndGet(allowed.toLong())
                     if (batchLen >= WRITE_BATCH_BYTES) flushBatch()
 
-                    // ---- 分片级慢连接看门狗（对齐 Windows ChunkDownloader + SlowWatchdog）----
                     watch.windowBytes += allowed.toLong()
                     val nowMs = System.currentTimeMillis()
                     val elapsedMs = nowMs - watch.windowStart
@@ -2041,9 +1955,6 @@ class DownloadManager(private val context: Context) {
                         val bps = watch.windowBytes * 1000.0 / elapsedMs
                         chunkBps[chunk.start] = bps
                         val remain = chunk.end - chunk.position + 1
-                        // 收尾期（只剩一两片）单独加一条线：这时总速度就等于这一片的速度，
-                        // 40KB/s 的尾巴能让整个任务多卡好几分钟，必须换连接。
-                        // 但小尾巴（<1MB）不换：切分比换连接便宜，换连接还会丢已经养大的 TCP 窗口。
                         val endgameSlow = endgameNow && bps < 64 * 1024 && remain > 1024 * 1024
                         if ((bps < effectiveSlowFloor() || endgameSlow) &&
                             worthReconnect(bps, remain, reconnectCostMs()) &&
@@ -2063,8 +1974,6 @@ class DownloadManager(private val context: Context) {
                     }
                 }
             } finally {
-                // 换链信号 / 暂停 / 读超时都会走到这里：没写满 1MB 的尾巴必须落盘，
-                // 否则 chunk.position 已经往前走、文件里却没数据，续传就会留下空洞。
                 try {
                     flushBatch()
                 } catch (_: Exception) {
@@ -2077,7 +1986,6 @@ class DownloadManager(private val context: Context) {
             Thread.sleep(min(base, 5000.0).toLong())
         }
 
-        // ---------------- 完整性校验 ----------------
 
         private fun verifyResult(targetFile: File) {
             if (!targetFile.exists()) {
@@ -2095,7 +2003,6 @@ class DownloadManager(private val context: Context) {
             }
             val lower = targetFile.name.lowercase()
             if (ZIP_LIKE_EXTENSIONS.none { lower.endsWith(it) }) {
-                // rar/7z/tar 之类没有内置解码器，只能靠「大小一致 + 传输层校验」，不再瞎判损坏
                 verifyState = "已跳过（非 ZIP 格式，仅校验大小）"
                 return
             }
@@ -2105,7 +2012,6 @@ class DownloadManager(private val context: Context) {
                 return
             }
 
-            // 压缩包损坏：删掉后整体单连接重下一次
             verifyState = "损坏，正在重下"
             try {
                 targetFile.delete()
@@ -2126,14 +2032,6 @@ class DownloadManager(private val context: Context) {
             }
         }
 
-        /**
-         * 压缩包结构校验（快速版）。
-         *
-         * 旧版会把整个包读一遍算 CRC：120MB 的 APK 在手机上要 10 秒以上，
-         * 下载只花 12 秒、校验再花 12 秒，用户感知就是"下完了还在转圈"。
-         * 现在只验证 ZIP 中心目录能正常解析、条目数 > 0 —— 数据完整性已由
-         * HTTP Content-Length（文件大小）+ HTTPS 传输保证，真要逐字节核对可以开「严格校验」。
-         */
         private fun archiveIntact(file: File): Boolean {
             return try {
                 java.util.zip.ZipFile(file).use { zip ->
@@ -2152,7 +2050,6 @@ class DownloadManager(private val context: Context) {
             }
         }
 
-        /** 严格模式：逐条目读数据流比对 CRC，慢但能发现中间字节级损坏。 */
         private fun archiveIntactDeep(file: File): Boolean {
             if (file.length() > MAX_VERIFY_BYTES) return true
             return try {
@@ -2188,3 +2085,14 @@ class DownloadManager(private val context: Context) {
         }
     }
 }
+
+private fun classifySubOf(fileName: String): String? =
+    when (fileName.substringAfterLast('.', "").lowercase()) {
+        "mp4", "mkv", "avi", "mov", "wmv", "flv", "webm", "m4v", "ts", "rmvb", "rm" -> "视频"
+        "mp3", "flac", "wav", "aac", "m4a", "ogg", "opus", "wma", "amr" -> "音频"
+        "jpg", "jpeg", "png", "gif", "webp", "bmp", "heic", "svg", "tiff" -> "图片"
+        "apk", "xapk", "apks" -> "安装包"
+        "zip", "rar", "7z", "tar", "gz", "xz", "bz2", "iso", "dmg" -> "压缩包"
+        "pdf", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "txt", "md", "epub", "csv" -> "文档"
+        else -> null
+    }

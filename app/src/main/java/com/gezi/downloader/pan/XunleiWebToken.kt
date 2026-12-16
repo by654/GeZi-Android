@@ -9,12 +9,6 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONObject
 import java.util.concurrent.TimeUnit
 
-/**
- * 用网页登录拿到的 refresh_token 换业务 access_token（移植自 Windows 版 RefreshWebAsync）。
- *
- * 网页 token 与客户端 token 不是同一套 OAuth 客户端：
- * 这条路径是 JSON body + 桌面 UA + Origin/Referer + client hints，而且**不能带 client_secret**。
- */
 object XunleiWebToken {
 
     data class Tokens(val access: String, val refresh: String, val sub: String)
@@ -24,7 +18,6 @@ object XunleiWebToken {
         .readTimeout(20, TimeUnit.SECONDS)
         .build()
 
-    /** 是否是网页登录的 refresh_token（a1. 开头）。 */
     fun looksLikeWebRefresh(token: String): Boolean {
         val t = token.trim()
         return t.startsWith("a1.") && t.length > 20
@@ -80,7 +73,6 @@ object XunleiWebToken {
         }
     }
 
-    /** 只取错误字段，绝不回吐响应体（响应里可能带令牌）。 */
     private fun safeReason(text: String): String {
         return try {
             val o = JSONObject(text)
@@ -94,7 +86,6 @@ object XunleiWebToken {
         }
     }
 
-    /** 从 access_token（JWT）里解出 sub，即迅雷账号 id。 */
     fun subjectOf(accessToken: String): String {
         return try {
             val parts = accessToken.split(".")
@@ -109,7 +100,6 @@ object XunleiWebToken {
         }
     }
 
-    /** 组装 App 使用的凭证记录：xlrec:access|refresh|sub|deviceId|captcha */
     fun buildCredential(tokens: Tokens, deviceId: String): String =
         XunleiProtocol.buildRecord(tokens.access, tokens.refresh, tokens.sub, deviceId, "")
 }

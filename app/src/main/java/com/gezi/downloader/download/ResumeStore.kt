@@ -3,15 +3,8 @@ package com.gezi.downloader.download
 import android.util.Base64
 import java.io.File
 
-/**
- * 单个分片的续传状态。
- *
- * [end] 可变：收尾期会把慢分片的剩余段切一半出去交给空闲连接（见 DownloadManager.splitTail），
- * 原分片的 end 会收缩到切分点。
- */
 data class ResumeChunk(val start: Long, var end: Long, var position: Long)
 
-/** 续传状态。 */
 data class ResumeState(
     var totalBytes: Long = 0,
     var sourceKey: String = "",
@@ -33,9 +26,6 @@ data class ResumeState(
     fun downloadedBytes(): Long = chunks.sumOf { it.position - it.start }
 }
 
-/**
- * 续传状态存取：目标文件旁边的 .geziresume 文本文件（与桌面版格式一致，可肉眼排查）。
- */
 object ResumeStore {
     private const val MAGIC = "GZRESUME"
     private const val VERSION = 1
@@ -99,7 +89,6 @@ object ResumeStore {
             if (dest.exists()) dest.delete()
             tmp.renameTo(dest)
         } catch (_: Exception) {
-            // 续传快照写失败不影响下载
         }
     }
 

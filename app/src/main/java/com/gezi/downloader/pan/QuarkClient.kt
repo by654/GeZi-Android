@@ -4,9 +4,6 @@ import com.gezi.downloader.core.*
 import org.json.JSONArray
 import org.json.JSONObject
 
-/**
- * 夸克 / UC 网页端公开接口客户端。两者同属 ucpro 后端，仅域名、pr、UA 不同。
- */
 class QuarkClient(
     private var cookie: String,
     val kind: PanKind = PanKind.Quark
@@ -30,7 +27,6 @@ class QuarkClient(
             !it["__pus"].isNullOrEmpty() || !it["__puus"].isNullOrEmpty()
         }
 
-    // ---------------- Cookie ----------------
 
     private fun parseCookies(s: String): Map<String, String> {
         val d = linkedMapOf<String, String>()
@@ -64,7 +60,6 @@ class QuarkClient(
         return parts.joinToString("; ")
     }
 
-    // ---------------- 请求头 ----------------
 
     private fun downloadQuery(vararg extra: String): MutableMap<String, String> {
         val d = profile.query.toMutableMap()
@@ -96,7 +91,6 @@ class QuarkClient(
         return d
     }
 
-    // ---------------- 请求 ----------------
 
     private fun buildUrl(url: String, query: Map<String, String>?): String {
         if (query.isNullOrEmpty()) return url
@@ -123,8 +117,6 @@ class QuarkClient(
             try {
                 return requestCore(method, url, query, body, timeoutSeconds)
             } catch (ex: PanApiException) {
-                // 403 也要刷新 __puus：转存等"写"接口对 __puus 的新鲜度比读取更敏感，
-                // 旧值会让 download 仍可用、sharepage/save 直接 403。
                 if ((ex.httpStatus == 401 || ex.httpStatus == 412 || ex.httpStatus == 403) &&
                     authRetry < maxAuthRetry
                 ) {
@@ -160,11 +152,9 @@ class QuarkClient(
         val bodyStr = body?.toString()
         val resp = HttpClient.request(method, full, headers, bodyStr, timeoutSeconds)
 
-        // 合并 Set-Cookie
         for ((k, v) in resp.setCookies) setCookie(k, v)
 
         if (resp.status !in 200..299) {
-            // 带上响应体摘要：403/412 时服务端会给出具体原因，光看状态码没法排查
             val detail = resp.body.replace("\n", " ").replace("\r", " ").take(300)
             val msg = (authHint(resp.status) ?: "HTTP ${resp.status}") +
                 if (detail.isNotEmpty()) " · $detail" else ""
@@ -180,7 +170,6 @@ class QuarkClient(
             true
         } catch (ex: PanApiException) {
             if (ex.httpStatus == 401 || ex.httpStatus == 412) false else {
-                // 网络波动时交叉验证
                 try {
                     requestCore("GET", "$apiBase/1/clouddrive/file/sort",
                         mapOf("pr" to pr, "fr" to "pc", "pdir_fid" to "0", "_page" to "1", "_size" to "1"), null, 10)
@@ -202,7 +191,6 @@ class QuarkClient(
         else -> null
     }
 
-    // ---------------- 响应校验 ----------------
 
     private fun check(res: Any?, what: String = "接口"): Any? {
         val d = JsonUtil.obj(res)
@@ -240,7 +228,6 @@ class QuarkClient(
             code == QuarkConstants.Code.SHARE_SAVE_CAPACITY_INSUFFICIENT_ALT ||
             code == QuarkConstants.Code.CAPACITY_INSUFFICIENT
 
-    // ---------------- 账号 ----------------
 
     suspend fun validate(): Pair<Boolean, String> {
         loginState = LoginState.Unknown("正在校验登录态")
@@ -323,7 +310,6 @@ class QuarkClient(
         return 0
     }
 
-    // ---------------- 分享 ----------------
 
     suspend fun getStoken(pwdId: String, passcode: String = ""): String {
         val res = request(
@@ -365,7 +351,6 @@ class QuarkClient(
         return merged
     }
 
-    /** UC 分享列表走 POST /share/sharepage/v2/detail。 */
     suspend fun shareDetailV2(pwdId: String, stoken: String, pdirFid: String): List<QuarkFileEntry> {
         val merged = mutableListOf<QuarkFileEntry>()
         var page = 1
@@ -509,7 +494,6 @@ class QuarkClient(
         return fids
     }
 
-    // ---------------- 取直链 ----------------
 
     suspend fun getDownload(fids: List<String>): List<DownloadLink> {
         val attempts = listOf(
@@ -584,10 +568,6 @@ class QuarkClient(
         throw PanApiException(lastErr ?: "获取分享直链失败")
     }
 
-    /**
-     * 收集多入口的全部直链（对应 Windows 的 GetDownloadCollectAll）：
-     * 三个入口往往落在不同 CDN 主机，下载时分流可以绕开单主机限速。
-     */
     suspend fun getDownloadCollectAll(fids: List<String>): List<DownloadLink> {
         val attempts = listOf(
             downloadQuery("uc_param_str", ""),
@@ -693,7 +673,6 @@ class QuarkClient(
         )
     }
 
-    // ---------------- 删除 ----------------
 
     suspend fun delete(fids: List<String>) {
         val res = request(
@@ -704,7 +683,6 @@ class QuarkClient(
         check(res, "删除文件")
     }
 
-    // ---------------- 归一化 ----------------
 
     private fun normalize(it: Any?, share: Boolean): QuarkFileEntry {
         val d = JsonUtil.obj(it) ?: return QuarkFileEntry()
@@ -717,7 +695,6 @@ class QuarkClient(
         )
     }
 
-    // ---------------- 续期 ----------------
 
     private fun classify(ex: PanApiException): LoginState {
         return when (ex.httpStatus) {
@@ -728,11 +705,6 @@ class QuarkClient(
 
     private var lastEnsureAt = 0L
 
-    /**
-     * 取链前确保会话新鲜。
-     * __puus 过期后接口仍能返回直链，但该直链在 CDN 侧会直接 412（Tengine Precondition Failed），
-     * 因此必须先用 __pus 换一个新的 __puus 再取链。
-     */
     suspend fun ensureFreshSession() {
         val now = System.currentTimeMillis()
         if (now - lastEnsureAt < 8 * 60 * 1000L) return

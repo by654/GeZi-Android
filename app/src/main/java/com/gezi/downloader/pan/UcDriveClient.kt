@@ -2,7 +2,6 @@ package com.gezi.downloader.pan
 
 import com.gezi.downloader.core.*
 
-/** UC 网盘客户端：与夸克同属 ucpro 后端，复用 QuarkClient(Kind=Uc)。 */
 class UcDriveClient(cookie: String) : PanProvider, SessionCookieProvider {
     private val client = QuarkClient(cookie, PanKind.Uc)
 

@@ -4,6 +4,8 @@ import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -19,6 +21,7 @@ import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -60,6 +63,10 @@ fun TasksScreen(vm: GeZiViewModel) {
     val tasks by vm.downloads.collectAsState()
     var filter by remember { mutableStateOf(0) }
     var expandedId by remember { mutableStateOf<String?>(null) }
+    var showBatchMenu by remember { mutableStateOf(false) }
+    var compact by remember { mutableStateOf(false) }
+    var selecting by remember { mutableStateOf(false) }
+    var selectedIds by remember { mutableStateOf(emptySet<String>()) }
     val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
 
@@ -98,19 +105,91 @@ fun TasksScreen(vm: GeZiViewModel) {
         }
         Spacer(Modifier.height(16.dp))
 
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Segmented(
-                options = listOf("全部", "进行中", "失败/取消"),
-                selectedIndex = filter,
-                onSelect = { filter = it }
-            )
-            Spacer(Modifier.weight(1f))
-            GhostButton(
-                text = if (running > 0) "暂停全部" else "继续全部",
-                onClick = {
-                    if (running > 0) vm.pauseAllDownloads() else vm.resumeAllDownloads()
+        if (selecting) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    "已选 ${selectedIds.size} / ${visible.size}",
+                    fontSize = 12.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = colors.textPrimary,
+                    modifier = Modifier.weight(1f)
+                )
+                GhostButton("全选", { selectedIds = visible.map { it.task.id }.toSet() })
+                Spacer(Modifier.width(2.dp))
+                GhostButton("清空", { selectedIds = emptySet() })
+                Spacer(Modifier.width(2.dp))
+                GhostButton("完成", {
+                    selecting = false
+                    selectedIds = emptySet()
+                })
+            }
+            Spacer(Modifier.height(6.dp))
+            Row(
+                Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                GhostButton("暂停", { vm.batchPauseTasks(selectedIds) })
+                Spacer(Modifier.width(2.dp))
+                GhostButton("继续", { vm.batchResumeTasks(selectedIds) })
+                Spacer(Modifier.width(2.dp))
+                GhostButton("重试", { vm.batchRetryTasks(selectedIds) })
+                Spacer(Modifier.width(2.dp))
+                GhostButton("移除", {
+                    vm.batchRemoveTasks(selectedIds)
+                    selectedIds = emptySet()
+                })
+            }
+        } else {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Segmented(
+                    options = listOf("全部", "进行中", "失败/取消"),
+                    selectedIndex = filter,
+                    onSelect = { filter = it }
+                )
+                Spacer(Modifier.weight(1f))
+                GhostButton(
+                    text = if (running > 0) "暂停全部" else "继续全部",
+                    onClick = {
+                        if (running > 0) vm.pauseAllDownloads() else vm.resumeAllDownloads()
+                    }
+                )
+                Spacer(Modifier.width(2.dp))
+                Box {
+                    IconActionButton(
+                        Icons.Filled.MoreVert,
+                        { showBatchMenu = true },
+                        contentDescription = "批量操作"
+                    )
+                    DropdownMenu(
+                        expanded = showBatchMenu,
+                        onDismissRequest = { showBatchMenu = false }
+                    ) {
+                        DropdownMenuItem(
+                            text = { Text("多选批量操作") },
+                            onClick = {
+                                showBatchMenu = false
+                                filter = 0
+                                expandedId = null
+                                selecting = true
+                            }
+                        )
+                        HorizontalDivider()
+                        DropdownMenuItem(
+                            text = { Text("重试全部失败") },
+                            onClick = { showBatchMenu = false; vm.retryAllFailed() }
+                        )
+                        DropdownMenuItem(
+                            text = { Text("清除已完成") },
+                            onClick = { showBatchMenu = false; vm.clearFinishedDownloads() }
+                        )
+                        HorizontalDivider()
+                        DropdownMenuItem(
+                            text = { Text(if (compact) "切换详细视图" else "切换紧凑视图") },
+                            onClick = { showBatchMenu = false; compact = !compact }
+                        )
+                    }
                 }
-            )
+            }
         }
         Spacer(Modifier.height(12.dp))
 
@@ -119,11 +198,17 @@ fun TasksScreen(vm: GeZiViewModel) {
         } else {
             LazyColumn(Modifier.weight(1f).fillMaxWidth()) {
                 items(visible, key = { it.task.id }) { info ->
-                    // 任务增删与排序变化时平滑移动/淡入淡出
                     Box(Modifier.animateItem()) {
                         TaskCard(
                             info = info,
                             expanded = expandedId == info.task.id,
+                            compact = compact,
+                            selecting = selecting,
+                            selected = info.task.id in selectedIds,
+                            onSelectToggle = {
+                                val id = info.task.id
+                                selectedIds = if (id in selectedIds) selectedIds - id else selectedIds + id
+                            },
                             onToggle = {
                                 expandedId = if (expandedId == info.task.id) null else info.task.id
                             },
@@ -139,7 +224,9 @@ fun TasksScreen(vm: GeZiViewModel) {
                                 android.widget.Toast
                                     .makeText(context, "已复制直链", android.widget.Toast.LENGTH_SHORT)
                                     .show()
-                            }
+                            },
+                            onPriority = { vm.setTaskPriority(info.task.id, it) },
+                            onSpeedLimit = { vm.setTaskSpeedLimit(info.task.id, it) }
                         )
                     }
                 }
@@ -152,6 +239,10 @@ fun TasksScreen(vm: GeZiViewModel) {
 private fun TaskCard(
     info: TaskInfo,
     expanded: Boolean,
+    compact: Boolean,
+    selecting: Boolean,
+    selected: Boolean,
+    onSelectToggle: () -> Unit,
     onToggle: () -> Unit,
     onPause: () -> Unit,
     onResume: () -> Unit,
@@ -160,7 +251,9 @@ private fun TaskCard(
     onRemove: () -> Unit,
     onOpen: () -> Unit,
     onShare: () -> Unit,
-    onCopyLink: () -> Unit
+    onCopyLink: () -> Unit,
+    onPriority: (Int) -> Unit,
+    onSpeedLimit: (Int) -> Unit
 ) {
     val colors = geziColors
     var showFileMenu by remember { mutableStateOf(false) }
@@ -184,10 +277,17 @@ private fun TaskCard(
     }
 
     GeZiCard(
-        modifier = Modifier.fillMaxWidth().padding(bottom = 10.dp).animateContentSize(),
-        padding = 14.dp
+        modifier = Modifier.fillMaxWidth().padding(bottom = if (compact) 6.dp else 10.dp).animateContentSize(),
+        padding = if (compact) 10.dp else 14.dp
     ) {
-        Row(Modifier.clickable { onToggle() }, verticalAlignment = Alignment.CenterVertically) {
+        Row(
+            Modifier.clickable { if (selecting) onSelectToggle() else onToggle() },
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            if (selecting) {
+                GeZiCheckBox(checked = selected, onCheckedChange = { onSelectToggle() }, label = "")
+                Spacer(Modifier.width(6.dp))
+            }
             Column(Modifier.weight(1f)) {
                 Text(
                     info.task.name, fontSize = 13.sp, color = colors.textPrimary,
@@ -198,16 +298,17 @@ private fun TaskCard(
                     Text(stateText, fontSize = 11.5.sp, color = stateColor, fontWeight = FontWeight.SemiBold)
                     Spacer(Modifier.width(6.dp))
                     TertiaryText(panShortLabel(info.task.panKind))
-                    if (state == DownloadState.Running && p.speed > 0) {
+                    if (!compact && state == DownloadState.Running && p.speed > 0) {
                         Spacer(Modifier.width(8.dp))
                         MonoText(formatSpeed(p.speed), color = colors.textSecondary, size = 11)
                     }
-                    if (state == DownloadState.Running && st.activeChunks > 0) {
+                    if (!compact && state == DownloadState.Running && st.activeChunks > 0) {
                         Spacer(Modifier.width(8.dp))
                         MonoText("${st.activeChunks} 路", color = colors.textTertiary, size = 11)
                     }
                 }
             }
+            if (!selecting) {
             Spacer(Modifier.width(10.dp))
             when (state) {
                 DownloadState.Running, DownloadState.Pending ->
@@ -216,34 +317,58 @@ private fun TaskCard(
                     IconActionButton(Icons.Filled.PlayArrow, onResume, contentDescription = "继续")
                 DownloadState.Failed, DownloadState.Canceled ->
                     IconActionButton(Icons.Filled.Refresh, onRetry, contentDescription = "重试")
-                DownloadState.Completed -> {
-                    // 原来是一个三角形播放键，固定用猜测的 MIME 直接打开；
-                    // 现在换成更多按钮，让用户自己选「打开方式」或「分享方式」。
-                    Box {
-                        IconActionButton(
-                            Icons.Filled.MoreVert,
-                            { showFileMenu = true },
-                            contentDescription = "打开文件"
+                DownloadState.Completed -> Unit
+            }
+
+            Box {
+                IconActionButton(
+                    Icons.Filled.MoreVert,
+                    { showFileMenu = true },
+                    contentDescription = "任务设置"
+                )
+                DropdownMenu(
+                    expanded = showFileMenu,
+                    onDismissRequest = { showFileMenu = false }
+                ) {
+                    if (state == DownloadState.Completed) {
+                        DropdownMenuItem(
+                            text = { Text("打开方式") },
+                            onClick = { showFileMenu = false; onOpen() }
                         )
-                        DropdownMenu(
-                            expanded = showFileMenu,
-                            onDismissRequest = { showFileMenu = false }
-                        ) {
+                        DropdownMenuItem(
+                            text = { Text("分享方式") },
+                            onClick = { showFileMenu = false; onShare() }
+                        )
+                        DropdownMenuItem(
+                            text = { Text("复制直链") },
+                            onClick = { showFileMenu = false; onCopyLink() }
+                        )
+                        HorizontalDivider()
+                    }
+                    MenuSectionLabel("调度优先级")
+                    listOf(2 to "最高", 1 to "较高", 0 to "普通", -1 to "较低").forEach { (p, label) ->
+                        DropdownMenuItem(
+                            text = { Text(if (info.task.priority == p) "✓ $label" else label) },
+                            onClick = { showFileMenu = false; onPriority(p) }
+                        )
+                    }
+                    HorizontalDivider()
+                    MenuSectionLabel("单任务限速")
+                    listOf(0 to "不限速", 512 to "512 KB/s", 1024 to "1 MB/s", 2048 to "2 MB/s", 5120 to "5 MB/s")
+                        .forEach { (kb, label) ->
                             DropdownMenuItem(
-                                text = { Text("打开方式") },
-                                onClick = {
-                                    showFileMenu = false
-                                    onOpen()
-                                }
-                            )
-                            DropdownMenuItem(
-                                text = { Text("分享方式") },
-                                onClick = {
-                                    showFileMenu = false
-                                    onShare()
-                                }
+                                text = { Text(if (info.task.maxSpeedKB == kb) "✓ $label" else label) },
+                                onClick = { showFileMenu = false; onSpeedLimit(kb) }
                             )
                         }
+                    if (state == DownloadState.Running || state == DownloadState.Paused ||
+                        state == DownloadState.Pending
+                    ) {
+                        HorizontalDivider()
+                        DropdownMenuItem(
+                            text = { Text("取消任务") },
+                            onClick = { showFileMenu = false; onCancel() }
+                        )
                     }
                 }
             }
@@ -258,6 +383,7 @@ private fun TaskCard(
                 tint = colors.textTertiary,
                 modifier = Modifier.size(20.dp).clickable { onToggle() }
             )
+            }
         }
 
         Spacer(Modifier.height(10.dp))
@@ -305,7 +431,6 @@ private fun TaskCard(
     }
 }
 
-/** 详情面板：速度曲线 + 三项速度指标 + 连接/分片/重试等运行信息。 */
 @Composable
 private fun TaskDetail(info: TaskInfo) {
     val colors = geziColors
@@ -313,7 +438,6 @@ private fun TaskDetail(info: TaskInfo) {
     val st = info.stats
     val total = if (p.total > 0) p.total else info.task.size
 
-    // ---- 速度曲线 ----
     val history = st.speedHistory
     if (history.size >= 2) {
         Text("速度趋势", fontSize = 11.sp, color = colors.textTertiary)
@@ -332,7 +456,6 @@ private fun TaskDetail(info: TaskInfo) {
         Spacer(Modifier.height(10.dp))
     }
 
-    // ---- 三个关键速度 ----
     Row(Modifier.fillMaxWidth()) {
         MetricTile("当前", formatSpeed(p.speed), colors.primary, Modifier.weight(1f))
         Spacer(Modifier.width(8.dp))
@@ -409,7 +532,6 @@ private fun MetricTile(label: String, value: String, color: Color, modifier: Mod
     }
 }
 
-/** 极简面积折线图：不引第三方库，几十个采样点用 Canvas 就够。 */
 @Composable
 private fun SpeedChart(history: List<Long>, color: Color, height: Dp) {
     val maxV = remember(history) { (history.maxOrNull() ?: 1L).coerceAtLeast(1L) }
@@ -444,7 +566,6 @@ private fun SpeedChart(history: List<Long>, color: Color, height: Dp) {
             color,
             style = Stroke(width = 2f, cap = StrokeCap.Round, join = StrokeJoin.Round)
         )
-        // 基线
         drawLine(
             color = color.copy(alpha = 0.15f),
             start = Offset(0f, h),
@@ -454,11 +575,20 @@ private fun SpeedChart(history: List<Long>, color: Color, height: Dp) {
     }
 }
 
-/** 秒数 → "1:23" / "1:02:03"。 */
 private fun formatEta(seconds: Long): String {
     if (seconds <= 0) return "—"
     val h = seconds / 3600
     val m = (seconds % 3600) / 60
     val s = seconds % 60
     return if (h > 0) "%d:%02d:%02d".format(h, m, s) else "%d:%02d".format(m, s)
+}
+
+@Composable
+private fun MenuSectionLabel(text: String) {
+    Text(
+        text,
+        fontSize = 11.sp,
+        color = geziColors.textTertiary,
+        modifier = Modifier.padding(start = 12.dp, end = 12.dp, top = 6.dp, bottom = 2.dp)
+    )
 }

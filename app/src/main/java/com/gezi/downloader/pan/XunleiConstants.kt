@@ -1,6 +1,5 @@
 package com.gezi.downloader.pan
 
-/** 迅雷云盘端点与常量。 */
 object XunleiConstants {
     const val API_BASE = "https://api-pan.xunlei.com"
     const val REFERER = "https://pan.xunlei.com/"
@@ -29,10 +28,8 @@ object XunleiConstants {
     const val APP_PACKAGE_NAME = "com.xunlei.downloadprovider"
     const val DEVICE_SIGN_SALT = "4034a062aaa22f906fca4fefe9fb3a3021"
 
-    /** 网页版 OAuth 客户端（与 [CLIENT_ID] 同值），网页 refresh_token 必须用它刷新。 */
     const val WEB_CLIENT_ID = "Xqp0kJBXWhwaTpB6"
 
-    /** 刷新网页令牌必须用桌面 UA + 配套 client hints，否则服务端按移动端拒绝。 */
     const val DESKTOP_UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 " +
         "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
     const val DESKTOP_SEC_CH_UA =

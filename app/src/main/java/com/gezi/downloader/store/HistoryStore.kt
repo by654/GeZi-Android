@@ -5,7 +5,6 @@ import com.gezi.downloader.core.PanKind
 import org.json.JSONArray
 import org.json.JSONObject
 
-/** 历史记录项。 */
 data class HistoryItem(
     val url: String,
     val title: String,
@@ -13,7 +12,6 @@ data class HistoryItem(
     val timestamp: Long
 )
 
-/** 历史与收藏存储。 */
 class HistoryStore(context: Context) {
     private val prefs = context.getSharedPreferences("gezi_history", Context.MODE_PRIVATE)
 
@@ -38,6 +36,10 @@ class HistoryStore(context: Context) {
 
     fun clearHistory() {
         writeList("history", emptyList())
+    }
+
+    fun clearFavorites() {
+        writeList("favorites", emptyList())
     }
 
     private fun readList(key: String): List<HistoryItem> {

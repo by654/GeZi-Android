@@ -43,9 +43,6 @@ import com.gezi.downloader.core.PanFileEntry
 import com.gezi.downloader.ui.theme.*
 import com.gezi.downloader.util.SoundFx
 
-// ============================================================
-// 文本
-// ============================================================
 
 @Composable
 fun PageTitle(text: String, modifier: Modifier = Modifier) {
@@ -78,7 +75,6 @@ fun TertiaryText(text: String, modifier: Modifier = Modifier, maxLines: Int = In
     )
 }
 
-/** 数字/速度等等宽文本，防止跳动。 */
 @Composable
 fun MonoText(text: String, modifier: Modifier = Modifier, color: Color = geziColors.textSecondary, size: Int = 12) {
     Text(
@@ -88,9 +84,6 @@ fun MonoText(text: String, modifier: Modifier = Modifier, color: Color = geziCol
     )
 }
 
-// ============================================================
-// 卡片 / 分区
-// ============================================================
 
 @Composable
 fun GeZiCard(
@@ -111,7 +104,6 @@ fun GeZiCard(
     }
 }
 
-/** 设置卡片头：小图标 + 标题 + 右侧自定义区。 */
 @Composable
 fun SettingsCardHeader(
     title: String,
@@ -135,7 +127,6 @@ fun SettingsCardHeader(
     }
 }
 
-/** 分区标题：3px 竖条 + 小字（原版的层次做法）。 */
 @Composable
 fun SectionHeader(text: String, modifier: Modifier = Modifier) {
     Row(
@@ -154,7 +145,6 @@ fun SectionHeader(text: String, modifier: Modifier = Modifier) {
     }
 }
 
-/** 标准设置卡片：卡片 + 标题头 + 内容。 */
 @Composable
 fun SettingsCardContainer(
     title: String,
@@ -168,7 +158,6 @@ fun SettingsCardContainer(
     }
 }
 
-/** 设置行：宽屏用 [标签 132dp][内容]；窄屏改为上下两段，避免内容被挤成窄条溢出。 */
 @Composable
 fun SettingsRow(
     label: String,
@@ -215,9 +204,6 @@ fun DividerLine(modifier: Modifier = Modifier) {
     Box(modifier.fillMaxWidth().height(1.dp).background(geziColors.border.copy(alpha = 0.6f)))
 }
 
-// ============================================================
-// 分段控件（原版的 SegmentedRadio + 滑块 thumb）
-// ============================================================
 
 @Composable
 fun Segmented(
@@ -266,11 +252,7 @@ fun Segmented(
     }
 }
 
-// ============================================================
-// 按钮
-// ============================================================
 
-/** 按下时轻微缩放 + 播放点击音：所有按钮共用。 */
 @Composable
 private fun Modifier.pressFeedback(interaction: MutableInteractionSource): Modifier {
     val pressed by interaction.collectIsPressedAsState()
@@ -441,9 +423,6 @@ fun IconActionButton(
     }
 }
 
-// ============================================================
-// 输入控件
-// ============================================================
 
 @Composable
 fun AppTextField(
@@ -519,7 +498,6 @@ fun GeZiCheckBox(
     }
 }
 
-/** 下拉选择（原版 AppComboBox 的等价实现）。 */
 @Composable
 fun GeZiSelect(
     value: String,
@@ -566,9 +544,6 @@ fun GeZiSelect(
     }
 }
 
-// ============================================================
-// 头像 / 容量 / 空态 / 小贴士
-// ============================================================
 
 @Composable
 fun Avatar(name: String, size: Dp = 28.dp) {
@@ -644,9 +619,6 @@ fun TipCard(text: String, modifier: Modifier = Modifier) {
     }
 }
 
-// ============================================================
-// 文件行 / 进度
-// ============================================================
 
 @Composable
 fun FileRow(
@@ -664,24 +636,20 @@ fun FileRow(
             .padding(horizontal = 8.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        if (!file.isDir) {
-            Box(
-                Modifier
-                    .size(17.dp)
-                    .clip(RoundedCornerShape(4.dp))
-                    .background(if (selected) geziColors.textPrimary else Color.Transparent)
-                    .border(
-                        1.dp,
-                        if (selected) geziColors.textPrimary else geziColors.borderStrong,
-                        RoundedCornerShape(4.dp)
-                    )
-                    .clickable { onToggle() },
-                contentAlignment = Alignment.Center
-            ) {
-                if (selected) Icon(Icons.Filled.Check, null, Modifier.size(12.dp), tint = geziColors.surface)
-            }
-        } else {
-            Spacer(Modifier.size(17.dp))
+        Box(
+            Modifier
+                .size(17.dp)
+                .clip(RoundedCornerShape(4.dp))
+                .background(if (selected) geziColors.textPrimary else Color.Transparent)
+                .border(
+                    1.dp,
+                    if (selected) geziColors.textPrimary else geziColors.borderStrong,
+                    RoundedCornerShape(4.dp)
+                )
+                .clickable { onToggle() },
+            contentAlignment = Alignment.Center
+        ) {
+            if (selected) Icon(Icons.Filled.Check, null, Modifier.size(12.dp), tint = geziColors.surface)
         }
         Spacer(Modifier.width(10.dp))
         Icon(
@@ -698,15 +666,14 @@ fun FileRow(
             if (!file.isDir) {
                 TertiaryText(formatSize(file.size), Modifier.padding(top = 2.dp))
             } else {
-                TertiaryText("文件夹", Modifier.padding(top = 2.dp))
+                TertiaryText("文件夹 · 勾选可下载", Modifier.padding(top = 2.dp))
             }
         }
-        if (!file.isDir) {
-            IconActionButton(
-                Icons.Filled.Download, onDownload,
-                contentDescription = "下载", size = 32.dp
-            )
-        } else {
+        IconActionButton(
+            Icons.Filled.Download, onDownload,
+            contentDescription = if (file.isDir) "下载文件夹" else "下载", size = 32.dp
+        )
+        if (file.isDir) {
             Icon(Icons.Filled.KeyboardArrowRight, null, Modifier.size(18.dp), tint = geziColors.textTertiary)
         }
     }
@@ -714,7 +681,6 @@ fun FileRow(
 
 @Composable
 fun ThinProgress(progress: Float, modifier: Modifier = Modifier, color: Color = geziColors.primary) {
-    // 进度条与颜色都平滑过渡，避免任务刷新时一跳一跳
     val target = progress.coerceIn(0f, 1f)
     val animated by animateFloatAsState(target, animationSpec = tween(420), label = "progress")
     val barColor by animateColorAsState(color, animationSpec = tween(320), label = "progressColor")
@@ -746,13 +712,15 @@ fun formatSpeed(bytesPerSecond: Long): String {
     return "${formatSize(bytesPerSecond)}/s"
 }
 
-/** 网盘显示名。 */
 fun panLabel(kind: com.gezi.downloader.core.PanKind): String = when (kind) {
     com.gezi.downloader.core.PanKind.Quark -> "夸克网盘"
     com.gezi.downloader.core.PanKind.Uc -> "UC 网盘"
     com.gezi.downloader.core.PanKind.Aliyun -> "阿里云盘"
     com.gezi.downloader.core.PanKind.Xunlei -> "迅雷云盘"
     com.gezi.downloader.core.PanKind.GitHub -> "GitHub"
+    com.gezi.downloader.core.PanKind.Direct -> "直链"
+    com.gezi.downloader.core.PanKind.Ftp -> "FTP"
+    com.gezi.downloader.core.PanKind.Sftp -> "SFTP"
 }
 
 fun panShortLabel(kind: com.gezi.downloader.core.PanKind): String = when (kind) {
@@ -761,9 +729,11 @@ fun panShortLabel(kind: com.gezi.downloader.core.PanKind): String = when (kind) 
     com.gezi.downloader.core.PanKind.Aliyun -> "阿里"
     com.gezi.downloader.core.PanKind.Xunlei -> "迅雷"
     com.gezi.downloader.core.PanKind.GitHub -> "GitHub"
+    com.gezi.downloader.core.PanKind.Direct -> "直链"
+    com.gezi.downloader.core.PanKind.Ftp -> "FTP"
+    com.gezi.downloader.core.PanKind.Sftp -> "SFTP"
 }
 
-/** 统一样式的对话框容器。 */
 @Composable
 fun GeZiDialog(
     title: String,
@@ -771,7 +741,6 @@ fun GeZiDialog(
     width: Dp = 560.dp,
     content: @Composable ColumnScope.() -> Unit
 ) {
-    // 内容限高并可滚动：否则粘贴超长 Cookie 时，「保存并校验」会被顶到屏幕外点不到
     val maxContentHeight = (androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp * 0.68f).dp
     androidx.compose.ui.window.Dialog(onDismissRequest = onDismiss) {
         Surface(

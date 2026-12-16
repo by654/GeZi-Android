@@ -5,7 +5,6 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.security.SecureRandom
 
-/** 阿里云盘客户端（含免转存取直链，OAuth refresh_token + 设备会话签名）。 */
 class AliyunClient(
     private var refreshToken: String = "",
     private var accessToken: String = "",
@@ -42,7 +41,6 @@ class AliyunClient(
 
     private val ownDriveId: String get() = resourceDriveId.ifEmpty { driveId }
 
-    // ---------------- 鉴权 ----------------
 
     suspend fun ensureAccessToken() {
         if (accessToken.isNotEmpty() && System.currentTimeMillis() < accessTokenExpiresAt) return
@@ -53,7 +51,6 @@ class AliyunClient(
         var res: Any? = null
         var lastErr: String? = null
 
-        // 1) 新版 OAuth 端点
         try {
             val body = JSONObject()
                 .put("client_id", AliyunConstants.WEB_CLIENT_ID)
@@ -66,7 +63,6 @@ class AliyunClient(
             res = null
         }
 
-        // 2) 旧端点回退
         if (res == null) {
             try {
                 val body = JSONObject()
@@ -160,7 +156,6 @@ class AliyunClient(
             JsonUtil.asString(JsonUtil.get(me, "domain_id"))?.takeIf { it.isNotEmpty() }?.let { domainId = it }
         }
 
-        // 资源盘 id 只有在 driveMigrate 里才返回；缺了它会去列备份盘（通常是空的）。
         if (resourceDriveId.isEmpty()) {
             try {
                 val mig = postJson(
@@ -181,8 +176,6 @@ class AliyunClient(
             .put("modelName", AliyunConstants.DEVICE_MODEL)
             .put("pubKey", signed.publicKey)
 
-        // 服务端目前对 create_session 恒返回 result=false，但不影响带签名的正常请求，
-        // 因此这里不再中断流程：签名照样复用，列目录/取直链都能成功。
         postJson(
             AliyunConstants.API_BASE + AliyunConstants.DEVICE_SESSION_PATH,
             body, accessToken, null, deviceId, signed.signature
@@ -197,7 +190,6 @@ class AliyunClient(
         return buf.joinToString("") { String.format("%02x", it) }
     }
 
-    // ---------------- 分享 ----------------
 
     private suspend fun getShareToken(shareId: String, passcode: String): String {
         if (shareId.isEmpty()) throw PanApiException("阿里云盘分享 ID 为空。")
@@ -261,7 +253,6 @@ class AliyunClient(
         )
     }
 
-    // ---------------- 取直链 ----------------
 
     override suspend fun getShareDownloadLinks(
         shareRef: PanShareRef, files: List<PanFileEntry>
@@ -279,7 +270,6 @@ class AliyunClient(
                 storedFolder = saved.second
 
                 if (url.isEmpty()) {
-                    // 兜底：免转存
                     var res: Any? = null
                     try {
                         res = postJson(
@@ -384,7 +374,6 @@ class AliyunClient(
                 .put("auto_rename", true)
             postBatch(AliyunConstants.FILE_COPY_PATH, cpBody, shareToken)
 
-            // 轮询等待转存完成
             var finalId: String? = null
             var pollDelayMs = 120
             var firstPoll = true
@@ -495,7 +484,6 @@ class AliyunClient(
     }
 
     private suspend fun fetchOwnDownloadUrl(fileId: String): String {
-        // 取直链的 provider 往往是新建实例，drive_id / domain_id 都需要先补齐。
         ensureDeviceSession()
         val body = JSONObject()
             .put("drive_id", ownDriveId)
@@ -548,7 +536,6 @@ class AliyunClient(
         return result
     }
 
-    // ---------------- 自有网盘 ----------------
 
     override suspend fun listOwnDir(parentId: String): List<QuarkFileEntry> {
         ensureDeviceSession()
@@ -604,7 +591,6 @@ class AliyunClient(
         }
     }
 
-    // ---------------- 删除 / 清理 ----------------
 
     override suspend fun deleteFiles(fileIds: List<String>) {
         if (fileIds.isEmpty()) return
@@ -659,7 +645,6 @@ class AliyunClient(
         }
     }
 
-    // ---------------- HTTP ----------------
 
     private suspend fun postJson(
         url: String, body: JSONObject, authToken: String?,

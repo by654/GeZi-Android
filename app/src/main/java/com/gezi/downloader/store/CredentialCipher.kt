@@ -8,10 +8,6 @@ import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 
-/**
- * 账号凭证加密（对应原版 DPAPI）。
- * 用 Android Keystore 里的 AES/GCM 密钥加解密，密钥不出安全硬件区。
- */
 object CredentialCipher {
 
     private const val ALIAS = "gezi_credential_key"
@@ -27,7 +23,6 @@ object CredentialCipher {
             val cipherText = cipher.doFinal(plain.toByteArray(Charsets.UTF_8))
             PREFIX + Base64.encodeToString(iv + cipherText, Base64.NO_WRAP)
         } catch (_: Exception) {
-            // Keystore 不可用时退化为可识别前缀的明文，避免账号直接丢失
             PLAIN_PREFIX + Base64.encodeToString(plain.toByteArray(Charsets.UTF_8), Base64.NO_WRAP)
         }
     }

@@ -1,6 +1,5 @@
 package com.gezi.downloader.core
 
-/** 把探测分享时抛出的异常翻译成三态结论。 */
 object ShareProbeClassifier {
 
     fun isTransientException(ex: PanApiException?): Boolean {

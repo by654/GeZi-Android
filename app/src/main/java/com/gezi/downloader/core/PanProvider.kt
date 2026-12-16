@@ -1,8 +1,5 @@
 package com.gezi.downloader.core
 
-/**
- * 网盘能力的统一契约：只抽「取直链」这一条链路，不碰下载引擎。
- */
 interface PanProvider {
     val kind: PanKind
     val displayName: String
@@ -35,7 +32,6 @@ interface PanProvider {
     suspend fun probeShare(shareRef: PanShareRef): ShareProbeResult
 }
 
-/** 登录态的统一结论。 */
 sealed class LoginState {
     data class Ok(val nick: String) : LoginState()
     data class Expired(val reason: String) : LoginState()

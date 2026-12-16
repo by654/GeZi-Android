@@ -20,6 +20,7 @@ import com.gezi.downloader.pan.QuarkProviderAdapter
 import com.gezi.downloader.store.Account
 import com.gezi.downloader.store.HistoryItem
 import com.gezi.downloader.store.MAX_CHUNK_THREADS
+import com.gezi.downloader.ui.component.formatSpeed
 import com.gezi.downloader.util.LogStore
 import com.gezi.downloader.util.SoundFx
 import com.gezi.downloader.pan.XunleiAuth
@@ -27,7 +28,11 @@ import com.gezi.downloader.pan.XunleiProtocol
 import com.gezi.downloader.pan.XunleiWebToken
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
@@ -43,7 +48,6 @@ class GeZiViewModel(app: Application) : AndroidViewModel(app) {
     val historyStore = AppContext.historyStore
     val downloadManager = AppContext.downloadManager
 
-    // ---------------- 解析 ----------------
 
     private val _input = MutableStateFlow("")
     val input: StateFlow<String> = _input
@@ -75,9 +79,8 @@ class GeZiViewModel(app: Application) : AndroidViewModel(app) {
     private val _message = MutableStateFlow("")
     val message: StateFlow<String> = _message
 
-    // ---------------- 我的网盘 ----------------
 
-    private val _mode = MutableStateFlow(0) // 0 分享链接 / 1 我的网盘
+    private val _mode = MutableStateFlow(0)
     val mode: StateFlow<Int> = _mode
 
     private val _ownKind = MutableStateFlow(PanKind.Quark)
@@ -95,7 +98,6 @@ class GeZiViewModel(app: Application) : AndroidViewModel(app) {
     private val _ownSelected = MutableStateFlow<Set<String>>(emptySet())
     val ownSelected: StateFlow<Set<String>> = _ownSelected
 
-    // ---------------- 账号 ----------------
 
     private val _accounts = MutableStateFlow<List<Account>>(accountStore.all())
     val accounts: StateFlow<List<Account>> = _accounts
@@ -106,14 +108,63 @@ class GeZiViewModel(app: Application) : AndroidViewModel(app) {
     private val _space = MutableStateFlow<Map<PanKind, PanSpaceInfo>>(emptyMap())
     val space: StateFlow<Map<PanKind, PanSpaceInfo>> = _space
 
-    // ---------------- 下载 ----------------
 
     val downloads: StateFlow<List<TaskInfo>> = downloadManager.tasks
 
-    /** 日志区订阅的唯一日志流（同一个 gezi.log）。 */
+    val notificationSummary: StateFlow<String> = downloadManager.tasks
+        .map { list ->
+            val running = list.filter { it.progress.state == DownloadState.Running }
+            if (running.isEmpty()) {
+                ""
+            } else {
+                val speed = running.sumOf { it.progress.speed }
+                val done = running.sumOf { it.progress.downloaded }
+                val total = running.sumOf {
+                    val t = it.progress.total
+                    if (t > 0) t else it.task.size
+                }
+                val pct = if (total > 0) ((done * 100) / total).toInt().coerceIn(0, 100) else -1
+                if (pct >= 0) {
+                    "${running.size} 个任务下载中 · ${formatSpeed(speed)} · $pct%"
+                } else {
+                    "${running.size} 个任务下载中 · ${formatSpeed(speed)}"
+                }
+            }
+        }
+        .distinctUntilChanged()
+        .stateIn(viewModelScope, SharingStarted.Eagerly, "")
+
+    val runningCount: StateFlow<Int> = downloadManager.tasks
+        .map { list -> list.count { it.progress.state == DownloadState.Running } }
+        .distinctUntilChanged()
+        .stateIn(viewModelScope, SharingStarted.Eagerly, 0)
+
+    val pausedCount: StateFlow<Int> = downloadManager.tasks
+        .map { list -> list.count { it.progress.state == DownloadState.Paused } }
+        .distinctUntilChanged()
+        .stateIn(viewModelScope, SharingStarted.Eagerly, 0)
+
+    val completedCount: StateFlow<Int> = downloadManager.tasks
+        .map { list -> list.count { it.progress.state == DownloadState.Completed } }
+        .distinctUntilChanged()
+        .stateIn(viewModelScope, SharingStarted.Eagerly, 0)
+
+    val taskTotalCount: StateFlow<Int> = downloadManager.tasks
+        .map { it.size }
+        .distinctUntilChanged()
+        .stateIn(viewModelScope, SharingStarted.Eagerly, downloadManager.tasks.value.size)
+
+    val statsSummaryState: StateFlow<String> = downloadManager.tasks
+        .map { statsSummaryOf(it) }
+        .distinctUntilChanged()
+        .stateIn(
+            viewModelScope,
+            SharingStarted.Eagerly,
+            statsSummaryOf(downloadManager.tasks.value)
+        )
+
     val logs: StateFlow<List<String>> = LogStore.lines
 
-    // ---------------- 历史 / 收藏 ----------------
 
     private val _history = MutableStateFlow<List<HistoryItem>>(historyStore.history())
     val history: StateFlow<List<HistoryItem>> = _history
@@ -121,7 +172,6 @@ class GeZiViewModel(app: Application) : AndroidViewModel(app) {
     private val _favorites = MutableStateFlow<List<HistoryItem>>(historyStore.favorites())
     val favorites: StateFlow<List<HistoryItem>> = _favorites
 
-    // ---------------- 设置 ----------------
 
     private val _themeMode = MutableStateFlow(settingsStore.themeMode)
     val themeMode: StateFlow<Int> = _themeMode
@@ -153,6 +203,42 @@ class GeZiViewModel(app: Application) : AndroidViewModel(app) {
     private val _strictVerify = MutableStateFlow(settingsStore.strictVerify)
     val strictVerify: StateFlow<Boolean> = _strictVerify
 
+    private val _autoClassify = MutableStateFlow(settingsStore.autoClassify)
+    val autoClassify: StateFlow<Boolean> = _autoClassify
+
+    private val _conflictPolicy = MutableStateFlow(settingsStore.conflictPolicy)
+    val conflictPolicy: StateFlow<Int> = _conflictPolicy
+
+    private val _keepDays = MutableStateFlow(settingsStore.keepDays)
+    val keepDays: StateFlow<Int> = _keepDays
+
+    private val _maskNotification = MutableStateFlow(settingsStore.maskNotification)
+    val maskNotification: StateFlow<Boolean> = _maskNotification
+
+    private val _locale = MutableStateFlow(settingsStore.locale)
+    val locale: StateFlow<String> = _locale
+
+    private val _customRules = MutableStateFlow(settingsStore.customRules)
+    val customRules: StateFlow<String> = _customRules
+
+    private val _searchEngine = MutableStateFlow(settingsStore.searchEngine)
+    val searchEngine: StateFlow<String> = _searchEngine
+
+    private val _customSearchUrl = MutableStateFlow(settingsStore.customSearchUrl)
+    val customSearchUrl: StateFlow<String> = _customSearchUrl
+
+    private val _browserDesktopUa = MutableStateFlow(settingsStore.browserDesktopUa)
+    val browserDesktopUa: StateFlow<Boolean> = _browserDesktopUa
+
+    private val _wifiOnlyDownload = MutableStateFlow(settingsStore.wifiOnlyDownload)
+    val wifiOnlyDownload: StateFlow<Boolean> = _wifiOnlyDownload
+
+    private val _relockOnBackground = MutableStateFlow(settingsStore.relockOnBackground)
+    val relockOnBackground: StateFlow<Boolean> = _relockOnBackground
+
+    private val _subscribed = MutableStateFlow(settingsStore.subscribedList())
+    val subscribed: StateFlow<List<String>> = _subscribed
+
     private val _clipboardAutoParse = MutableStateFlow(settingsStore.clipboardAutoParse)
     val clipboardAutoParse: StateFlow<Boolean> = _clipboardAutoParse
 
@@ -166,11 +252,10 @@ class GeZiViewModel(app: Application) : AndroidViewModel(app) {
     val downloadDir: StateFlow<String> = _downloadDir
 
     private val _panThreads = MutableStateFlow(
-        PanKind.driveKinds.map { it to settingsStore.threadsOf(it.name) }.toMap()
+        PanKind.entries.map { it to settingsStore.threadsOf(it.name) }.toMap()
     )
     val panThreads: StateFlow<Map<PanKind, Int>> = _panThreads
 
-    // ---------------- GitHub ----------------
 
     private val _gitHub = MutableStateFlow(
         GitHubUiState(
@@ -182,7 +267,21 @@ class GeZiViewModel(app: Application) : AndroidViewModel(app) {
     )
     val gitHub: StateFlow<GitHubUiState> = _gitHub
 
-    // ---------------- 导出 / 更新 ----------------
+    private val _gitHubSearchResults = MutableStateFlow<List<com.gezi.downloader.github.GitHubRepo>>(emptyList())
+    val gitHubSearchResults: StateFlow<List<com.gezi.downloader.github.GitHubRepo>> = _gitHubSearchResults
+
+    private val _gitHubSearching = MutableStateFlow(false)
+    val gitHubSearching: StateFlow<Boolean> = _gitHubSearching
+
+    private val _gitHubSearchError = MutableStateFlow("")
+    val gitHubSearchError: StateFlow<String> = _gitHubSearchError
+
+    private val _browserUrl = MutableStateFlow("")
+    val browserUrl: StateFlow<String> = _browserUrl
+
+    private val _browserRequest = MutableStateFlow(false)
+    val browserRequest: StateFlow<Boolean> = _browserRequest
+
 
     private val _exportText = MutableStateFlow("")
     val exportText: StateFlow<String> = _exportText
@@ -202,7 +301,6 @@ class GeZiViewModel(app: Application) : AndroidViewModel(app) {
     private val _updateInfo = MutableStateFlow<UpdateInfo?>(null)
     val updateInfo: StateFlow<UpdateInfo?> = _updateInfo
 
-    // 强制更新：命中 Release Markdown 协议后，整个 UI 只剩更新入口。
     private val _forceUpdate = MutableStateFlow<ForceUpdateInfo?>(null)
     val forceUpdate: StateFlow<ForceUpdateInfo?> = _forceUpdate
 
@@ -218,13 +316,9 @@ class GeZiViewModel(app: Application) : AndroidViewModel(app) {
     private val forceCheckGuard = java.util.concurrent.atomic.AtomicBoolean(false)
 
     init {
-        // 启动即检查强制更新协议；拿不到网络时静默放行，避免离线状态把软件锁死。
         recheckForceUpdate()
     }
 
-    // ============================================================
-    // 基础操作
-    // ============================================================
 
     fun setInput(text: String) {
         _input.value = text
@@ -247,9 +341,6 @@ class GeZiViewModel(app: Application) : AndroidViewModel(app) {
         _message.value = ""
     }
 
-    // ============================================================
-    // 分享解析
-    // ============================================================
 
     fun parseShare() {
         val text = _input.value.trim()
@@ -303,14 +394,13 @@ class GeZiViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun selectAll() {
-        _selected.value = _files.value.filter { !it.isDir }.map { it.fid }.toSet()
+        _selected.value = _files.value.map { it.fid }.toSet()
     }
 
     fun clearSelection() {
         _selected.value = emptySet()
     }
 
-    /** 进入分享内的子目录。 */
     fun openShareDir(name: String, fid: String) {
         val ref = _shareRef.value ?: return
         viewModelScope.launch {
@@ -348,22 +438,51 @@ class GeZiViewModel(app: Application) : AndroidViewModel(app) {
 
     fun downloadSelected() {
         val ref = _shareRef.value ?: return
-        val chosen = _files.value.filter { it.fid in _selected.value && !it.isDir }
+        val chosen = _files.value.filter { it.fid in _selected.value }
         if (chosen.isEmpty()) {
-            _message.value = "请先选择要下载的文件"
+            _message.value = "请先选择要下载的文件或文件夹"
             return
         }
+        if (_loadingLinks.value) return
+        if (chosen.none { it.isDir }) {
+            enqueueShareEntries(ref, chosen)
+            return
+        }
+        viewModelScope.launch {
+            _loadingLinks.value = true
+            _message.value = "正在展开文件夹…"
+            val expanded = try {
+                expandShareEntries(ref, chosen) { _message.value = it }
+            } catch (e: Exception) {
+                _loadingLinks.value = false
+                _message.value = e.message ?: "展开文件夹失败"
+                LogStore.e("Share", "展开文件夹失败：${e.message}")
+                return@launch
+            }
+            if (expanded.isEmpty()) {
+                _loadingLinks.value = false
+                _message.value = "所选文件夹里没有可下载的文件"
+                return@launch
+            }
+            val dirs = chosen.count { it.isDir }
+            _message.value = if (dirs > 0) "已展开 $dirs 个文件夹，共 ${expanded.size} 个文件"
+            else "准备下载 ${expanded.size} 个文件"
+            enqueueShareEntries(ref, expanded)
+        }
+    }
+
+    private fun enqueueShareEntries(ref: PanShareRef, entries: List<PanFileEntry>) {
         enqueueWithLinks(
             kind = ref.kind,
-            files = chosen,
+            files = entries,
             shareRef = ref,
-            fetch = { provider -> provider.getShareDownloadLinks(ref, chosen) },
+            fetch = { provider -> provider.getShareDownloadLinks(ref, entries) },
             fetchPool = { provider ->
-                (provider as? QuarkProviderAdapter)?.allShareLinks(ref, chosen)
+                (provider as? QuarkProviderAdapter)?.allShareLinks(ref, entries)
                     ?.let { groupLinksByFid(it) } ?: emptyMap()
             },
             refresh = { fid ->
-                val entry = chosen.firstOrNull { it.fid == fid }
+                val entry = entries.firstOrNull { it.fid == fid }
                 if (entry == null) null
                 else {
                     val provider = providerFor(ref.kind)
@@ -380,31 +499,86 @@ class GeZiViewModel(app: Application) : AndroidViewModel(app) {
 
     fun downloadFile(file: PanFileEntry) {
         val ref = _shareRef.value ?: return
-        enqueueWithLinks(
-            kind = ref.kind,
-            files = listOf(file),
-            shareRef = ref,
-            fetch = { provider -> provider.getShareDownloadLinks(ref, listOf(file)) },
-            fetchPool = { provider ->
-                (provider as? QuarkProviderAdapter)?.allShareLinks(ref, listOf(file))
-                    ?.let { groupLinksByFid(it) } ?: emptyMap()
-            },
-            refresh = { _ ->
-                val provider = providerFor(ref.kind)
-                try {
-                    provider.getShareDownloadLinks(ref, listOf(file))
-                        .firstOrNull()?.downloadUrl
-                } finally {
+        if (_loadingLinks.value) return
+        if (!file.isDir) {
+            enqueueShareEntries(ref, listOf(file))
+            return
+        }
+        viewModelScope.launch {
+            _loadingLinks.value = true
+            _message.value = "正在展开文件夹「${file.name}」…"
+            val expanded = try {
+                expandShareEntries(ref, listOf(file)) { _message.value = it }
+            } catch (e: Exception) {
+                _loadingLinks.value = false
+                _message.value = e.message ?: "展开文件夹失败"
+                LogStore.e("Share", "展开文件夹失败：${e.message}")
+                return@launch
+            }
+            if (expanded.isEmpty()) {
+                _loadingLinks.value = false
+                _message.value = "文件夹「${file.name}」里没有可下载的文件"
+                return@launch
+            }
+            _message.value = "已展开文件夹「${file.name}」，共 ${expanded.size} 个文件"
+            enqueueShareEntries(ref, expanded)
+        }
+    }
+
+    private fun safeSegment(name: String): String {
+        val cleaned = name.trim().map { ch ->
+            if (ch == '/' || ch == '\\' || ch == ':' || ch == '*' || ch == '?' ||
+                ch == '"' || ch == '<' || ch == '>' || ch == '|' || ch.code < 32
+            ) '_' else ch
+        }.joinToString("")
+        return if (cleaned.isEmpty() || cleaned == "." || cleaned == "..") "folder" else cleaned
+    }
+
+    private suspend fun expandShareEntries(
+        ref: PanShareRef,
+        entries: List<PanFileEntry>,
+        onProgress: (String) -> Unit
+    ): List<PanFileEntry> {
+        val provider = providerFor(ref.kind)
+        val out = ArrayList<PanFileEntry>()
+        val seenDirs = HashSet<String>()
+        var folderCount = 0
+        suspend fun walk(items: List<PanFileEntry>, prefix: String, depth: Int) {
+            if (depth > 12) throw PanApiException("文件夹层级过深，已停止展开")
+            for (e in items) {
+                if (e.isDir) {
+                    if (!seenDirs.add(e.fid)) continue
+                    val seg = safeSegment(e.name)
+                    val next = if (prefix.isEmpty()) seg else "$prefix/$seg"
+                    folderCount++
+                    if (folderCount % 5 == 1) {
+                        onProgress("正在展开文件夹：$next（已发现 ${out.size} 个文件）")
+                    }
+                    val children = try {
+                        provider.listShare(ref, e.fid)
+                    } catch (ex: Exception) {
+                        throw PanApiException("展开文件夹「$next」失败：${ex.message ?: "未知错误"}")
+                    }
                     syncCredential(ref.kind, provider)
+                    walk(children, next, depth + 1)
+                } else {
+                    if (out.size >= MAX_FOLDER_FILES) {
+                        throw PanApiException("文件夹内文件超过 $MAX_FOLDER_FILES 个，请进入子文件夹分批下载")
+                    }
+                    out.add(e.copy(relativeDir = prefix))
                 }
             }
-        )
+        }
+        walk(entries, "", 0)
+        LogStore.i("Share", "已展开 ${entries.size} 项，扫描 $folderCount 个文件夹，得到 ${out.size} 个文件")
+        return out
     }
 
     private fun enqueueWithLinks(
         kind: PanKind,
         files: List<PanFileEntry>,
         shareRef: PanShareRef? = null,
+        clearOwnSelection: Boolean = false,
         fetch: suspend (PanProvider) -> List<DownloadLink>,
         fetchPool: (suspend (PanProvider) -> Map<String, List<String>>)? = null,
         refresh: suspend (String) -> String?
@@ -425,11 +599,13 @@ class GeZiViewModel(app: Application) : AndroidViewModel(app) {
                     "取链成功：${files.size} 个文件，返回 ${links.size} 条直链" +
                         if (shareRef != null) "（分享 ${shareRef.shareId}）" else "（我的网盘）"
                 )
-                links.forEach { link ->
+                links.forEachIndexed { index, link ->
                     val urls = (pool[link.fid] ?: emptyList())
                         .filter { it.isNotEmpty() && it != link.downloadUrl }
-                    val entry = files.firstOrNull { it.fid == link.fid }
-                        ?: files.firstOrNull { it.name == link.name }
+                    val byFid = files.firstOrNull { it.fid == link.fid }
+                    val byOrder = files.getOrNull(index)?.takeIf { links.size == files.size }
+                    val entry = byFid ?: byOrder ?: files.firstOrNull { it.name == link.name }
+                    val realFid = entry?.fid ?: link.fid
                     downloadManager.enqueue(
                         DownloadTask(
                             id = UUID.randomUUID().toString(),
@@ -440,21 +616,23 @@ class GeZiViewModel(app: Application) : AndroidViewModel(app) {
                             panKind = kind,
                             storedId = link.storedId,
                             md5 = link.md5, sha1 = link.sha1, sha256 = link.sha256,
-                            fid = link.fid.ifEmpty { entry?.fid ?: "" },
+                            fid = realFid,
                             headers = downloadHeadersFor(kind),
                             urls = urls,
                             headerRefresher = { downloadHeadersFor(kind) },
-                            refresher = { refresh(link.fid) },
+                            refresher = { refresh(realFid) },
                             fromShare = shareRef != null,
                             pwdId = shareRef?.shareId ?: "",
                             stoken = shareRef?.stoken ?: "",
                             passcode = shareRef?.passcode ?: "",
-                            token = entry?.token ?: ""
+                            token = entry?.token ?: "",
+                            relativeDir = entry?.relativeDir ?: ""
                         )
                     )
                 }
-                _message.value = "已加入下载队列：${links.size} 个文件"
+                _message.value = if (links.size == files.size) "已加入下载队列：${links.size} 个文件" else "已加入下载队列：${links.size}/${files.size} 个文件"
                 _selected.value = emptySet()
+                if (clearOwnSelection) _ownSelected.value = emptySet()
             } catch (e: Exception) {
                 LogStore.e("Download", "取链失败：${e.message}")
                 _message.value = e.message ?: "获取直链失败"
@@ -464,9 +642,6 @@ class GeZiViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    // ============================================================
-    // GitHub
-    // ============================================================
 
     fun setGitHubInput(text: String) {
         _gitHub.value = _gitHub.value.copy(input = text)
@@ -506,7 +681,109 @@ class GeZiViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    /** 默认勾选：跳过源码包/校验文件/桌面安装包，优先匹配本机 ABI。 */
+    fun searchGitHubRepos(query: String) {
+        val q = query.trim()
+        if (q.isEmpty()) return
+        viewModelScope.launch {
+            _gitHubSearching.value = true
+            _gitHubSearchError.value = ""
+            _gitHubSearchResults.value = emptyList()
+            try {
+                _gitHubSearchResults.value = GitHubApi.searchRepos(q, settingsStore.githubToken)
+                if (_gitHubSearchResults.value.isEmpty()) _gitHubSearchError.value = "没有找到匹配的仓库"
+            } catch (e: Exception) {
+                _gitHubSearchError.value = e.message ?: "搜索失败"
+            } finally {
+                _gitHubSearching.value = false
+            }
+        }
+    }
+
+    fun clearGitHubSearch() {
+        _gitHubSearchResults.value = emptyList()
+        _gitHubSearchError.value = ""
+    }
+
+    fun openGitHubRepo(fullName: String) {
+        if (fullName.isBlank()) return
+        _gitHub.value = _gitHub.value.copy(input = fullName)
+        clearGitHubSearch()
+        parseGitHub()
+    }
+
+
+    fun downloadDirectLink(rawUrl: String) {
+        val url = rawUrl.trim()
+        if (!url.startsWith("http://", true) && !url.startsWith("https://", true)) {
+            _message.value = "请输入 http(s) 开头的链接"
+            return
+        }
+        val name = fileNameOf(url)
+        try {
+            enqueueDirect(name = name, url = url, size = 0L, referer = "")
+            _message.value = "已加入下载队列：$name"
+        } catch (e: Exception) {
+            _message.value = e.message ?: "加入下载队列失败"
+        }
+    }
+
+    private fun fileNameOf(url: String): String {
+        val raw = url.substringBefore('#').substringBefore('?').substringAfterLast('/')
+        val decoded = runCatching { java.net.URLDecoder.decode(raw, "UTF-8") }.getOrDefault(raw)
+        return if (decoded.isBlank()) "download-${System.currentTimeMillis()}.bin" else decoded
+    }
+
+    private fun enqueueDirect(name: String, url: String, size: Long, referer: String, userAgent: String = "") {
+        val headers = linkedMapOf(
+            "User-Agent" to userAgent.ifBlank {
+                "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36"
+            },
+            "Accept" to "*/*"
+        )
+        if (referer.isNotBlank()) headers["Referer"] = referer
+        downloadManager.enqueue(
+            DownloadTask(
+                id = UUID.randomUUID().toString(),
+                name = name,
+                url = url,
+                referer = referer,
+                size = size,
+                panKind = PanKind.Direct,
+                fid = url,
+                headers = headers,
+                headerRefresher = { headers.toMap() }
+            )
+        )
+    }
+
+    fun setBrowserUrl(url: String) {
+        _browserUrl.value = url
+    }
+
+    fun requestOpenBrowser(url: String) {
+        _browserUrl.value = url.trim()
+        _browserRequest.value = true
+    }
+
+    fun consumeBrowserRequest() {
+        _browserRequest.value = false
+    }
+
+    fun downloadFromBrowser(url: String, referer: String, userAgent: String) {
+        val target = url.trim()
+        if (!target.startsWith("http://", true) && !target.startsWith("https://", true)) {
+            _message.value = "这个下载地址无效"
+            return
+        }
+        val name = fileNameOf(target)
+        try {
+            enqueueDirect(name = name, url = target, size = 0L, referer = referer, userAgent = userAgent)
+            _message.value = "已开始下载：$name"
+        } catch (e: Exception) {
+            _message.value = e.message ?: "下载失败"
+        }
+    }
+
     private fun defaultGitHubSelection(board: GitHubBoard, st: GitHubUiState): Set<Long> {
         val assets = board.assets
         if (assets.isEmpty()) return emptySet()
@@ -538,6 +815,23 @@ class GeZiViewModel(app: Application) : AndroidViewModel(app) {
 
     fun clearGitHubSelection() {
         _gitHub.value = _gitHub.value.copy(selected = emptySet())
+    }
+
+    fun copyGitHubSelectedLinks() {
+        val st = _gitHub.value
+        val assets = st.board?.assets.orEmpty()
+        val chosen = assets.filter { it.id in st.selected }
+        if (chosen.isEmpty()) {
+            _message.value = "请先选择要复制的附件"
+            return
+        }
+        val text = chosen.joinToString("\n") { it.url }
+        runCatching {
+            val cm = AppContext.app.getSystemService(android.content.Context.CLIPBOARD_SERVICE)
+                as android.content.ClipboardManager
+            cm.setPrimaryClip(android.content.ClipData.newPlainText("GeZi GitHub", text))
+        }
+        _message.value = "已复制 ${chosen.size} 条附件直链"
     }
 
     fun setGitHubAbiFilter(value: Boolean) {
@@ -579,7 +873,6 @@ class GeZiViewModel(app: Application) : AndroidViewModel(app) {
         _message.value = "节点统计已重置"
     }
 
-    /** 对当前文件实测所有节点（并发，5 秒超时）。 */
     fun probeGitHubNodes() {
         val st = _gitHub.value
         val sample = st.board?.assets?.firstOrNull()?.url
@@ -655,13 +948,6 @@ class GeZiViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    /**
-     * 真正落到下载队列。
-     *
-     * `url` 用实测最快的节点，其余节点塞进 `urls` 当作换链池——
-     * 掉速时引擎会在池里换一条完全不同的镜像，而不是重复请求同一个地址。
-     * `fid` 存原始 github.com 地址：任务重启后据此重新算节点，镜像失效也能自愈。
-     */
     private fun enqueueGitHub(
         name: String,
         origin: String,
@@ -670,6 +956,12 @@ class GeZiViewModel(app: Application) : AndroidViewModel(app) {
         sha256: String
     ) {
         val list = candidates.ifEmpty { listOf(origin) }
+        runCatching {
+            val first = list.first()
+            if (origin.isNotEmpty() && first.endsWith(origin) && first.length > origin.length) {
+                settingsStore.bestGithubNodePrefix = first.removeSuffix(origin)
+            }
+        }
         downloadManager.enqueue(
             DownloadTask(
                 id = UUID.randomUUID().toString(),
@@ -689,9 +981,6 @@ class GeZiViewModel(app: Application) : AndroidViewModel(app) {
         )
     }
 
-    // ============================================================
-    // 我的网盘
-    // ============================================================
 
     fun setOwnKind(kind: PanKind) {
         LogStore.i("Own", "切换网盘：${kind.name}")
@@ -747,6 +1036,14 @@ class GeZiViewModel(app: Application) : AndroidViewModel(app) {
         return true
     }
 
+    fun selectAllOwn() {
+        _ownSelected.value = _ownFiles.value.map { it.fid }.toSet()
+    }
+
+    fun clearOwnSelection() {
+        _ownSelected.value = emptySet()
+    }
+
     fun toggleOwnSelection(fid: String, checked: Boolean) {
         val cur = _ownSelected.value.toMutableSet()
         if (checked) cur.add(fid) else cur.remove(fid)
@@ -755,17 +1052,47 @@ class GeZiViewModel(app: Application) : AndroidViewModel(app) {
 
     fun downloadOwnSelected() {
         val kind = _ownKind.value
-        val chosen = _ownFiles.value.filter { it.fid in _ownSelected.value && !it.isDir }
+        val chosen = _ownFiles.value.filter { it.fid in _ownSelected.value }
         if (chosen.isEmpty()) {
-            _message.value = "请先选择要下载的文件"
+            _message.value = "请先选择要下载的文件或文件夹"
             return
         }
+        if (_loadingLinks.value) return
         val entries = chosen.map {
-            PanFileEntry(fid = it.fid, name = it.name, size = it.size, isDir = false, token = it.token)
+            PanFileEntry(fid = it.fid, name = it.name, size = it.size, isDir = it.isDir, token = it.token)
         }
+        if (entries.none { it.isDir }) {
+            enqueueOwnEntries(kind, entries)
+            return
+        }
+        viewModelScope.launch {
+            _loadingLinks.value = true
+            _message.value = "正在展开文件夹…"
+            val expanded = try {
+                expandOwnEntries(kind, entries) { _message.value = it }
+            } catch (e: Exception) {
+                _loadingLinks.value = false
+                _message.value = e.message ?: "展开文件夹失败"
+                LogStore.e("Own", "展开文件夹失败：${e.message}")
+                return@launch
+            }
+            if (expanded.isEmpty()) {
+                _loadingLinks.value = false
+                _message.value = "所选文件夹里没有可下载的文件"
+                return@launch
+            }
+            val dirs = entries.count { it.isDir }
+            _message.value = if (dirs > 0) "已展开 $dirs 个文件夹，共 ${expanded.size} 个文件"
+            else "准备下载 ${expanded.size} 个文件"
+            enqueueOwnEntries(kind, expanded)
+        }
+    }
+
+    private fun enqueueOwnEntries(kind: PanKind, entries: List<PanFileEntry>) {
         enqueueWithLinks(
             kind = kind,
             files = entries,
+            clearOwnSelection = true,
             fetch = { provider -> provider.getOwnDownloadLinks(entries) },
             fetchPool = { provider ->
                 (provider as? QuarkProviderAdapter)?.allOwnLinks(entries)
@@ -786,7 +1113,51 @@ class GeZiViewModel(app: Application) : AndroidViewModel(app) {
         )
     }
 
-    /** 删除「我的网盘」里选中的文件/目录。 */
+    private suspend fun expandOwnEntries(
+        kind: PanKind,
+        entries: List<PanFileEntry>,
+        onProgress: (String) -> Unit
+    ): List<PanFileEntry> {
+        val provider = providerFor(kind)
+        val out = ArrayList<PanFileEntry>()
+        val seenDirs = HashSet<String>()
+        var folderCount = 0
+        suspend fun walk(items: List<PanFileEntry>, prefix: String, depth: Int) {
+            if (depth > 12) throw PanApiException("文件夹层级过深，已停止展开")
+            for (e in items) {
+                if (e.isDir) {
+                    if (!seenDirs.add(e.fid)) continue
+                    val seg = safeSegment(e.name)
+                    val next = if (prefix.isEmpty()) seg else "$prefix/$seg"
+                    folderCount++
+                    if (folderCount % 5 == 1) {
+                        onProgress("正在展开文件夹：$next（已发现 ${out.size} 个文件）")
+                    }
+                    val children = try {
+                        provider.listOwnDir(e.fid).map {
+                            PanFileEntry(
+                                fid = it.fid, name = it.name, size = it.size,
+                                isDir = it.isDir, token = it.token
+                            )
+                        }
+                    } catch (ex: Exception) {
+                        throw PanApiException("展开文件夹「$next」失败：${ex.message ?: "未知错误"}")
+                    }
+                    syncCredential(kind, provider)
+                    walk(children, next, depth + 1)
+                } else {
+                    if (out.size >= MAX_FOLDER_FILES) {
+                        throw PanApiException("文件夹内文件超过 $MAX_FOLDER_FILES 个，请进入子文件夹分批下载")
+                    }
+                    out.add(e.copy(relativeDir = prefix))
+                }
+            }
+        }
+        walk(entries, "", 0)
+        LogStore.i("Own", "已展开 ${entries.size} 项，扫描 $folderCount 个文件夹，得到 ${out.size} 个文件")
+        return out
+    }
+
     fun deleteOwnSelected() {
         val kind = _ownKind.value
         val ids = _ownSelected.value.toList()
@@ -806,16 +1177,101 @@ class GeZiViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    // ============================================================
-    // 下载任务
-    // ============================================================
 
     fun pauseDownload(id: String) = downloadManager.pause(id)
     fun resumeDownload(id: String) = downloadManager.resume(id)
     fun cancelDownload(id: String) = downloadManager.cancel(id)
     fun removeDownload(id: String) = downloadManager.remove(id)
 
-    /** 全部暂停：只动正在跑/等待中的，已完成的不碰。 */
+    fun batchPauseTasks(ids: Set<String>) {
+        if (ids.isEmpty()) {
+            _message.value = "请先选择任务"
+            return
+        }
+        val map = downloads.value.associateBy { it.task.id }
+        var n = 0
+        ids.forEach { id ->
+            val st = map[id]?.progress?.state
+            if (st == DownloadState.Running || st == DownloadState.Pending) {
+                downloadManager.pause(id)
+                n++
+            }
+        }
+        _message.value = if (n > 0) "已暂停 $n 个任务" else "选中的任务没有可暂停的"
+    }
+
+    fun batchResumeTasks(ids: Set<String>) {
+        if (ids.isEmpty()) {
+            _message.value = "请先选择任务"
+            return
+        }
+        val map = downloads.value.associateBy { it.task.id }
+        var n = 0
+        ids.forEach { id ->
+            val st = map[id]?.progress?.state
+            if (st == DownloadState.Paused || st == DownloadState.Failed) {
+                downloadManager.resume(id)
+                n++
+            }
+        }
+        _message.value = if (n > 0) "已继续 $n 个任务" else "选中的任务没有可继续的"
+    }
+
+    fun batchRetryTasks(ids: Set<String>) {
+        if (ids.isEmpty()) {
+            _message.value = "请先选择任务"
+            return
+        }
+        val map = downloads.value.associateBy { it.task.id }
+        var n = 0
+        ids.forEach { id ->
+            if (map[id]?.progress?.state == DownloadState.Failed) {
+                downloadManager.resume(id)
+                n++
+            }
+        }
+        _message.value = if (n > 0) "已重新排队 $n 个失败任务" else "选中的任务没有失败的"
+    }
+
+    fun batchRemoveTasks(ids: Set<String>) {
+        if (ids.isEmpty()) {
+            _message.value = "请先选择任务"
+            return
+        }
+        val exist = downloads.value.map { it.task.id }.toSet()
+        var n = 0
+        ids.forEach { id ->
+            if (id in exist) {
+                downloadManager.remove(id)
+                n++
+            }
+        }
+        _message.value = if (n > 0) "已移除 $n 个任务" else "选中的任务已不存在"
+    }
+
+    fun setTaskPriority(id: String, priority: Int) {
+        downloadManager.setPriority(id, priority)
+        _message.value = when (priority) {
+            2 -> "已设为最高优先级"
+            1 -> "已设为较高优先级"
+            -1 -> "已设为较低优先级"
+            else -> "已设为普通优先级"
+        }
+    }
+
+    fun setTaskSpeedLimit(id: String, kb: Int) {
+        downloadManager.setTaskSpeedLimit(id, kb)
+        _message.value = if (kb <= 0) "已取消单任务限速" else "任务已限速 ${formatKb(kb)}"
+    }
+
+    fun repairBrokenTasks() {
+        val n = downloadManager.repairBrokenTasks()
+        _message.value = if (n > 0) "已清理并重试 $n 个失败任务" else "没有需要修复的失败任务"
+    }
+
+    private fun formatKb(kb: Int): String =
+        if (kb >= 1024) "%.1f MB/s".format(kb / 1024f) else "$kb KB/s"
+
     fun pauseAllDownloads() {
         var n = 0
         downloads.value.forEach {
@@ -828,7 +1284,6 @@ class GeZiViewModel(app: Application) : AndroidViewModel(app) {
         _message.value = if (n > 0) "已暂停 $n 个任务" else "没有正在下载的任务"
     }
 
-    /** 全部继续：暂停和失败的都重新排队。 */
     fun resumeAllDownloads() {
         var n = 0
         downloads.value.forEach {
@@ -841,7 +1296,17 @@ class GeZiViewModel(app: Application) : AndroidViewModel(app) {
         _message.value = if (n > 0) "已继续 $n 个任务" else "没有可继续的任务"
     }
 
-    /** 清掉所有已完成的记录（不动文件）。 */
+    fun retryAllFailed() {
+        var n = 0
+        downloads.value.forEach {
+            if (it.progress.state == DownloadState.Failed) {
+                downloadManager.resume(it.task.id)
+                n++
+            }
+        }
+        _message.value = if (n > 0) "已重新排队 $n 个失败任务" else "没有失败任务"
+    }
+
     fun clearFinishedDownloads() {
         var n = 0
         downloads.value.forEach {
@@ -853,9 +1318,6 @@ class GeZiViewModel(app: Application) : AndroidViewModel(app) {
         _message.value = if (n > 0) "已清理 $n 条完成记录" else "没有已完成的记录"
     }
 
-    // ============================================================
-    // 账号
-    // ============================================================
 
     fun saveAccount(
         kind: PanKind,
@@ -865,13 +1327,9 @@ class GeZiViewModel(app: Application) : AndroidViewModel(app) {
         accountId: String = ""
     ) {
         val raw = credential.trim()
-        // 迅雷：网页登录抓到的完整记录（含 access_token + 设备号 + captcha）直接用。
-        // 中间不再「拿 refresh_token 再换一次」——那样会把刚签发的令牌轮换掉，
-        // 而且是拿别的设备号去换，服务端直接判设备不匹配（400）。
         if (kind == PanKind.Xunlei && raw.startsWith(XunleiProtocol.RECORD_PREFIX)) {
             val cred = XunleiAuth.parse(raw)
             if (cred.access.isEmpty()) {
-                // 只有 refresh_token 的记录，退回换取流程
                 if (cred.hasRefresh) {
                     viewModelScope.launch {
                         val tokens = XunleiWebToken.exchange(cred.refresh, cred.deviceId)
@@ -899,7 +1357,6 @@ class GeZiViewModel(app: Application) : AndroidViewModel(app) {
                 }
                 return
             }
-            // 设备号统一成 32 位 hex（接口只认这个格式）
             val normalized = cred.copy(deviceId = XunleiProtocol.shortDeviceId(cred.deviceId)).toRecord()
             accountStore.save(Account(kind, normalized, nickname, avatarUrl, cred.sub.ifEmpty { accountId }))
             _accounts.value = accountStore.all()
@@ -914,7 +1371,6 @@ class GeZiViewModel(app: Application) : AndroidViewModel(app) {
             }
             return
         }
-        // 迅雷：粘贴网页 refresh_token（a1. 开头）时，先按 Windows 版的网页 OAuth 流程换 access_token
         if (kind == PanKind.Xunlei && XunleiWebToken.looksLikeWebRefresh(raw)) {
             _accountStatus.value = _accountStatus.value + (kind to "正在用网页令牌换取访问令牌…")
             LogStore.i("Account", "收到迅雷网页 refresh_token，开始换取访问令牌")
@@ -1036,11 +1492,7 @@ class GeZiViewModel(app: Application) : AndroidViewModel(app) {
         _accounts.value = accountStore.all()
     }
 
-    // ============================================================
-    // 历史 / 收藏
-    // ============================================================
 
-    /** 把当前输入框里的链接加入收藏。 */
     fun favoriteCurrent() {
         val text = _input.value.trim()
         if (text.isEmpty()) {
@@ -1066,14 +1518,17 @@ class GeZiViewModel(app: Application) : AndroidViewModel(app) {
         _favorites.value = historyStore.favorites()
     }
 
+    fun clearFavorites() {
+        historyStore.clearFavorites()
+        _favorites.value = emptyList()
+        _message.value = "已清空收藏"
+    }
+
     fun clearHistory() {
         historyStore.clearHistory()
         _history.value = historyStore.history()
     }
 
-    // ============================================================
-    // 设置
-    // ============================================================
 
     fun setThemeMode(mode: Int) {
         _themeMode.value = mode
@@ -1125,6 +1580,306 @@ class GeZiViewModel(app: Application) : AndroidViewModel(app) {
         settingsStore.autoClean = value
     }
 
+    fun setAutoClassify(value: Boolean) {
+        _autoClassify.value = value
+        settingsStore.autoClassify = value
+    }
+
+    fun setConflictPolicy(value: Int) {
+        _conflictPolicy.value = value.coerceIn(0, 2)
+        settingsStore.conflictPolicy = _conflictPolicy.value
+    }
+
+    fun setKeepDays(value: Int) {
+        _keepDays.value = value.coerceIn(0, 3650)
+        settingsStore.keepDays = _keepDays.value
+    }
+
+    fun setMaskNotification(value: Boolean) {
+        _maskNotification.value = value
+        settingsStore.maskNotification = value
+    }
+
+    fun setLocale(value: String) {
+        val v = if (value == "en") "en" else "zh"
+        _locale.value = v
+        settingsStore.locale = v
+        _message.value = if (v == "en") "Language: English" else "界面语言：简体中文"
+    }
+
+    fun setCustomRules(value: String) {
+        _customRules.value = value.trim()
+        settingsStore.customRules = value.trim()
+    }
+
+    fun setSearchEngine(id: String) {
+        val valid = SearchEngines.builtin.any { it.id == id } || id == SearchEngines.CUSTOM
+        if (!valid) return
+        _searchEngine.value = id
+        settingsStore.searchEngine = id
+        _message.value = "搜索引擎已切换：${SearchEngines.labelOf(id, settingsStore.customSearchUrl)}"
+    }
+
+    fun setCustomSearchUrl(template: String) {
+        val t = SearchEngines.normalizeTemplate(template)
+        if (t == null) {
+            _message.value = "模板需以 http:// 或 https:// 开头且包含 %s 占位符"
+            return
+        }
+        _customSearchUrl.value = t
+        settingsStore.customSearchUrl = t
+        _message.value = "已保存自定义搜索模板"
+    }
+
+    fun setBrowserDesktopUa(value: Boolean) {
+        _browserDesktopUa.value = value
+        settingsStore.browserDesktopUa = value
+        _message.value = if (value) "浏览器已切换为桌面版标识" else "浏览器已切换为移动版标识"
+    }
+
+    fun setWifiOnlyDownload(value: Boolean) {
+        _wifiOnlyDownload.value = value
+        settingsStore.wifiOnlyDownload = value
+        _message.value = if (value) "已开启：仅在 WiFi 下下载" else "已关闭：移动网络也可下载"
+    }
+
+    fun setRelockOnBackground(value: Boolean) {
+        _relockOnBackground.value = value
+        settingsStore.relockOnBackground = value
+        _message.value = if (value) "已开启：切到后台后需重新解锁" else "已关闭：切到后台后不再重新解锁"
+    }
+
+    fun setAppPin(pin: String) {
+        val p = pin.filter { it.isDigit() }.take(6)
+        if (p.isNotEmpty() && p.length < 4) {
+            _message.value = "PIN 至少需要 4 位数字"
+            return
+        }
+        settingsStore.setAppPinSecure(p)
+        _message.value = if (p.isEmpty()) "已关闭应用锁" else "已开启应用锁（${p.length} 位 PIN）"
+    }
+
+    fun toggleSubscribe(repo: String) {
+        val r = repo.trim()
+        if (r.isEmpty()) return
+        val list = settingsStore.subscribedList().toMutableList()
+        val added = if (r in list) { list.remove(r); false } else { list.add(r); true }
+        settingsStore.subscribedRepos = list.joinToString(",")
+        _subscribed.value = list
+        _message.value = if (added) "已订阅 $r" else "已取消订阅 $r"
+    }
+
+    fun checkSubscribedRepos() {
+        val list = settingsStore.subscribedList()
+        if (list.isEmpty()) {
+            _message.value = "还没有订阅任何仓库"
+            return
+        }
+        viewModelScope.launch {
+            _message.value = "正在检查订阅更新…"
+            var hits = 0
+            for (repo in list) {
+                val parts = repo.split('/')
+                if (parts.size != 2) continue
+                try {
+                    val rel = GitHubApi.latest(parts[0], parts[1], settingsStore.githubToken)
+                    if (rel != null && rel.tag.isNotEmpty()) {
+                        _updateStatus.value = "订阅 $repo 最新版本 ${rel.tag}"
+                        hits++
+                    }
+                } catch (_: Exception) {
+                }
+            }
+            _message.value = if (hits > 0) "检查完成：$hits 个订阅有最新版本（见关于页状态）" else "订阅仓库暂无新版本"
+        }
+    }
+
+    fun downloadWebdav(url: String, user: String, pass: String) {
+        val target = url.trim()
+        if (!target.startsWith("http://", true) && !target.startsWith("https://", true)) {
+            _message.value = "请输入 WebDAV 地址（http/https）"
+            return
+        }
+        val name = fileNameOf(target)
+        try {
+            val headers = linkedMapOf(
+                "User-Agent" to "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36",
+                "Accept" to "*/*"
+            )
+            if (user.isNotEmpty() || pass.isNotEmpty()) {
+                val raw = "$user:$pass".toByteArray(Charsets.UTF_8)
+                headers["Authorization"] =
+                    "Basic " + android.util.Base64.encodeToString(raw, android.util.Base64.NO_WRAP)
+            }
+            downloadManager.enqueue(
+                DownloadTask(
+                    id = UUID.randomUUID().toString(),
+                    name = name,
+                    url = target,
+                    referer = "",
+                    size = 0L,
+                    panKind = PanKind.Direct,
+                    fid = target,
+                    headers = headers,
+                    headerRefresher = { headers.toMap() }
+                )
+            )
+            _message.value = "已加入下载队列：$name"
+        } catch (e: Exception) {
+            _message.value = e.message ?: "WebDAV 入队失败"
+        }
+    }
+
+
+    fun downloadRemoteLink(rawUrl: String, user: String, pass: String) {
+        val raw = rawUrl.trim()
+        val ep = com.gezi.downloader.download.RemoteUrl.parse(raw)
+        if (ep == null || (ep.scheme != "ftp" && ep.scheme != "sftp")) {
+            _message.value = "请输入 ftp:// 或 sftp:// 开头的地址"
+            return
+        }
+        val url = com.gezi.downloader.download.RemoteUrl.withCredentials(raw, user.trim(), pass)
+        val path = ep.path.trimEnd('/')
+        var name = path.substringAfterLast('/')
+        if (name.isBlank()) name = "remote-${System.currentTimeMillis()}"
+        val kind = if (ep.scheme == "sftp") PanKind.Sftp else PanKind.Ftp
+        try {
+            downloadManager.enqueue(
+                DownloadTask(
+                    id = UUID.randomUUID().toString(),
+                    name = name,
+                    url = url,
+                    referer = "",
+                    size = 0L,
+                    panKind = kind,
+                    fid = url,
+                    headers = emptyMap(),
+                    headerRefresher = { emptyMap() }
+                )
+            )
+            _message.value = "已加入下载队列：$name"
+        } catch (e: Exception) {
+            _message.value = e.message ?: "远程下载入队失败"
+        }
+    }
+
+    private fun snapshotFile(): File =
+        File(AppContext.app.getExternalFilesDir(null) ?: AppContext.app.filesDir, "gezi_tasks_snapshot.json")
+
+    fun exportTaskSnapshot() {
+        val src = File(AppContext.app.filesDir, "tasks.json")
+        if (!src.exists() || src.length() == 0L) {
+            _message.value = "还没有任务可导出"
+            return
+        }
+        runCatching { snapshotFile().writeText(src.readText()) }
+            .onSuccess { _message.value = "已导出快照：${snapshotFile().absolutePath}" }
+            .onFailure { _message.value = "导出失败：${it.message}" }
+    }
+
+    fun importTaskSnapshot() {
+        val f = snapshotFile()
+        if (!f.exists()) {
+            _message.value = "未找到快照：${f.absolutePath}"
+            return
+        }
+        val ok = runCatching { File(AppContext.app.filesDir, "tasks.json").writeText(f.readText()) }.isSuccess
+        if (!ok) {
+            _message.value = "导入失败"
+            return
+        }
+        downloadManager.restore()
+        _message.value = "已导入任务快照并恢复队列"
+    }
+
+    fun statsSummary(): String = statsSummaryOf(downloads.value)
+
+    private fun statsSummaryOf(list: List<TaskInfo>): String {
+        val done = list.count { it.progress.state == DownloadState.Completed }
+        val failed = list.count { it.progress.state == DownloadState.Failed }
+        val running = list.count { it.progress.state == DownloadState.Running || it.progress.state == DownloadState.Pending }
+        val bytes = list.filter { it.progress.state == DownloadState.Completed }.sumOf { it.progress.downloaded }
+        val weekAgo = System.currentTimeMillis() - 7L * 24 * 3600 * 1000
+        val weekCount = historyStore.history().count { it.timestamp >= weekAgo }
+        val mb = "%.1f".format(bytes / 1024.0 / 1024.0)
+        return "任务 ${list.size} 个（完成 $done / 运行 $running / 失败 $failed）；累计下载 $mb MB；本周解析 $weekCount 次"
+    }
+
+    private fun settingsBackupFile(): File =
+        File(AppContext.app.getExternalFilesDir(null) ?: AppContext.app.filesDir, "gezi_settings_backup.json")
+
+    fun exportSettings() {
+        runCatching { settingsBackupFile().writeText(settingsStore.exportJson()) }
+            .onSuccess { _message.value = "设置已导出：${settingsBackupFile().absolutePath}" }
+            .onFailure { _message.value = "导出设置失败：${it.message}" }
+    }
+
+    fun importSettings() {
+        val f = settingsBackupFile()
+        if (!f.exists()) {
+            _message.value = "未找到设置备份：${f.absolutePath}"
+            return
+        }
+        val count = runCatching { settingsStore.importJson(f.readText()) }.getOrElse {
+            _message.value = "导入失败：${it.message}"
+            return
+        }
+        reloadAllSettings()
+        _message.value = "已导入 $count 项设置"
+    }
+
+    fun resetAllSettings() {
+        settingsStore.resetDefaults()
+        reloadAllSettings()
+        _message.value = "已恢复默认设置"
+    }
+
+    private fun reloadAllSettings() {
+        _themeMode.value = settingsStore.themeMode
+        _concurrentTasks.value = settingsStore.concurrentTasks
+        _hddThreads.value = settingsStore.hddThreads
+        _globalConnectionLimit.value = settingsStore.globalConnectionLimit
+        _uiSound.value = settingsStore.uiSound
+        SoundFx.enabled = settingsStore.uiSound
+        _maxTotalSpeed.value = settingsStore.maxTotalSpeedKB
+        _useSystemProxy.value = settingsStore.useSystemProxy
+        _linkPool.value = settingsStore.linkPool
+        _autoClean.value = settingsStore.autoClean
+        _strictVerify.value = settingsStore.strictVerify
+        _autoClassify.value = settingsStore.autoClassify
+        _conflictPolicy.value = settingsStore.conflictPolicy
+        _keepDays.value = settingsStore.keepDays
+        _maskNotification.value = settingsStore.maskNotification
+        _locale.value = settingsStore.locale
+        _customRules.value = settingsStore.customRules
+        _searchEngine.value = settingsStore.searchEngine
+        _customSearchUrl.value = settingsStore.customSearchUrl
+        _browserDesktopUa.value = settingsStore.browserDesktopUa
+        _wifiOnlyDownload.value = settingsStore.wifiOnlyDownload
+        _relockOnBackground.value = settingsStore.relockOnBackground
+        _subscribed.value = settingsStore.subscribedList()
+        _clipboardAutoParse.value = settingsStore.clipboardAutoParse
+        _backgroundDownload.value = settingsStore.backgroundDownload
+        _playerEnabled.value = settingsStore.playerEnabled
+        _downloadDir.value = downloadManager.downloadDir.absolutePath
+        _panThreads.value = PanKind.entries.map { it to settingsStore.threadsOf(it.name) }.toMap()
+        _gitHub.value = _gitHub.value.copy(
+            token = settingsStore.githubToken,
+            accel = settingsStore.githubAccel,
+            abiFilter = settingsStore.githubAbiFilter
+        )
+    }
+
+    fun cleanExpiredFiles() {
+        val days = settingsStore.keepDays
+        if (days <= 0) {
+            _message.value = "先将「文件保留天数」设为大于 0"
+            return
+        }
+        val n = downloadManager.cleanExpiredFiles(days)
+        _message.value = if (n > 0) "已清理 $n 个超过 $days 天的已完成文件" else "没有超过 $days 天的文件"
+    }
+
     fun setStrictVerify(value: Boolean) {
         _strictVerify.value = value
         settingsStore.strictVerify = value
@@ -1157,21 +1912,16 @@ class GeZiViewModel(app: Application) : AndroidViewModel(app) {
         _message.value = "下载目录已切换"
     }
 
-    /** 默认下载目录（应用外部私有目录）。 */
     fun defaultDownloadDir(): String =
         File(AppContext.app.getExternalFilesDir(null) ?: AppContext.app.filesDir, "GeZiDownloads")
             .absolutePath
 
     fun setPanThreads(kind: PanKind, value: Int) {
         settingsStore.setThreadsOf(kind.name, value)
-        _panThreads.value = PanKind.driveKinds.map { it to settingsStore.threadsOf(it.name) }.toMap()
+        _panThreads.value = PanKind.entries.map { it to settingsStore.threadsOf(it.name) }.toMap()
     }
 
-    // ============================================================
-    // 导出直链 / 诊断 / 更新
-    // ============================================================
 
-    /** 导出全部账号凭证为 zip（按网盘分文件），便于换机导入。 */
     fun exportCookies() {
         viewModelScope.launch(Dispatchers.IO) {
             try {
@@ -1210,36 +1960,48 @@ class GeZiViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    /** 生成 curl 与 aria2c 命令；我的网盘模式下导出已选文件。 */
     fun exportDirectLinks() {
         val kind = _ownKind.value
-        val chosen = _ownFiles.value.filter { it.fid in _ownSelected.value && !it.isDir }
+        val chosen = _ownFiles.value.filter { it.fid in _ownSelected.value }
         if (chosen.isEmpty()) {
-            _message.value = "请先在「我的网盘」里选择文件"
+            _message.value = "请先在「我的网盘」里选择文件或文件夹"
             return
         }
         viewModelScope.launch {
             _exporting.value = true
             try {
-                val entries = chosen.map {
-                    PanFileEntry(fid = it.fid, name = it.name, size = it.size, isDir = false, token = it.token)
+                val base = chosen.map {
+                    PanFileEntry(fid = it.fid, name = it.name, size = it.size, isDir = it.isDir, token = it.token)
+                }
+                val entries = if (base.any { it.isDir }) {
+                    _message.value = "正在展开文件夹…"
+                    expandOwnEntries(kind, base) { _message.value = it }
+                } else base
+                if (entries.isEmpty()) {
+                    _message.value = "所选文件夹里没有可导出的文件"
+                    return@launch
                 }
                 val links = providerFor(kind).getOwnDownloadLinks(entries)
+                val nameByFid = entries.associate { it.fid to it }
                 val sb = StringBuilder()
                 links.forEachIndexed { index, link ->
-                    sb.append("# ").append(link.name).append('\n')
-                    sb.append("curl -L -o \"").append(link.name).append("\" \\\n")
+                    val entry = nameByFid[link.fid]
+                    val relPrefix = entry?.relativeDir?.takeIf { it.isNotEmpty() }?.let { "$it/" } ?: ""
+                    val displayName = relPrefix + link.name
+                    sb.append("# ").append(displayName).append('\n')
+                    sb.append("curl -L -o \"").append(displayName).append("\" \\\n")
                     sb.append("  -H \"Referer: ").append(downloadRefererFor(kind)).append("\" \\\n")
                     sb.append("  -H \"User-Agent: Mozilla/5.0\" \\\n")
                     sb.append("  \"").append(link.downloadUrl).append("\"\n\n")
                     sb.append("aria2c -x16 -s16 -k1M \\\n")
                     sb.append("  --referer=\"").append(downloadRefererFor(kind)).append("\" \\\n")
                     sb.append("  --header=\"User-Agent: Mozilla/5.0\" \\\n")
-                    sb.append("  -o \"").append(link.name).append("\" \\\n")
+                    sb.append("  -o \"").append(displayName).append("\" \\\n")
                     sb.append("  \"").append(link.downloadUrl).append("\"\n")
                     if (index != links.lastIndex) sb.append('\n')
                 }
                 _exportText.value = sb.toString()
+                if (base.any { it.isDir }) _message.value = "已导出 ${links.size} 个文件直链"
             } catch (e: Exception) {
                 _message.value = e.message ?: "导出直链失败"
             } finally {
@@ -1252,7 +2014,6 @@ class GeZiViewModel(app: Application) : AndroidViewModel(app) {
         _exportText.value = ""
     }
 
-    /** 导出日志：只导出唯一的 gezi.log，不再打包 zip。 */
     fun exportLog() {
         viewModelScope.launch(Dispatchers.IO) {
             try {
@@ -1269,7 +2030,6 @@ class GeZiViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    /** 兼容旧调用点：原本的「导出诊断包」现在就是导出日志。 */
     fun exportDiagnostics() = exportLog()
 
     fun checkUpdate() {
@@ -1282,7 +2042,6 @@ class GeZiViewModel(app: Application) : AndroidViewModel(app) {
                 if (obj == null) {
                     _updateStatus.value = "无法获取版本信息"
                 } else {
-                    // 同一个 Release 同时驱动普通更新提示与强制更新拦截
                     applyForceUpdateProtocol(obj)
                     val tag = obj.optString("tag_name").trim()
                     val notes = obj.optString("body")
@@ -1317,7 +2076,6 @@ class GeZiViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    /** 启动 / 强制更新页重试时调用。网络失败不清掉已有拦截，避免绕过强制更新。 */
     fun recheckForceUpdate() {
         if (!forceCheckGuard.compareAndSet(false, true)) return
         viewModelScope.launch {
@@ -1361,11 +2119,6 @@ class GeZiViewModel(app: Application) : AndroidViewModel(app) {
         return JsonUtil.obj(JsonUtil.parse(resp.body))
     }
 
-    /**
-     * 强制更新协议（只约定在 Release Markdown 里，不写进 Release 说明或 README）：
-     *   <!-- GEZI_FORCE_UPDATE: min=2.4.5.3 -->
-     * 最低版本可以省略；省略时只要命中标记就强制。
-     */
     private fun applyForceUpdateProtocol(obj: JSONObject) {
         val body = obj.optString("body").orEmpty()
         val match = FORCE_UPDATE_MARKER.find(body)
@@ -1399,7 +2152,6 @@ class GeZiViewModel(app: Application) : AndroidViewModel(app) {
         )
     }
 
-    /** 从 Release 资产里挑一个适配本机 ABI 的 APK；没有匹配项就退回第一个。 */
     private fun pickForceApk(obj: JSONObject): ForceAsset? {
         val arr = obj.optJSONArray("assets") ?: return null
         val apks = (0 until arr.length()).mapNotNull { arr.optJSONObject(it) }
@@ -1421,7 +2173,6 @@ class GeZiViewModel(app: Application) : AndroidViewModel(app) {
             ?: apks.firstOrNull()
     }
 
-    /** 强制更新包走现有 GitHub 下载管线：加速节点 + 换链池 + 断点续传 + SHA-256 校验。 */
     fun downloadForceUpdate() {
         val info = _forceUpdate.value ?: return
         val activeId = _forceDownloadId.value
@@ -1468,16 +2219,11 @@ class GeZiViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    /**
-     * 普通「检查更新」在软件内直接下载 APK（走 GitHub 加速 + 换链 + 断点续传 + SHA-256）。
-     * 没有附带 APK 时退回打开 Release 页，由 UI 判断。
-     */
     fun downloadUpdate(info: UpdateInfo) {
         if (info.apkUrl.isEmpty()) {
             _updateStatus.value = "这个 Release 没有附带 APK，请在浏览器打开"
             return
         }
-        // 已经把同一个更新包放进队列就不再重复添加
         if (downloads.value.any {
                 it.task.fid == info.apkUrl && it.progress.state in setOf(
                     DownloadState.Pending, DownloadState.Running, DownloadState.Paused
@@ -1546,15 +2292,16 @@ class GeZiViewModel(app: Application) : AndroidViewModel(app) {
         PanKind.Aliyun -> "阿里云盘"
         PanKind.Xunlei -> "迅雷云盘"
         PanKind.GitHub -> "GitHub"
+        PanKind.Direct -> "直链"
+        PanKind.Ftp -> "FTP"
+        PanKind.Sftp -> "SFTP"
     }
 
-    /** 按 fid 归并多入口直链，供链接池分流。 */
     private fun groupLinksByFid(links: List<DownloadLink>): Map<String, List<String>> =
         links.filter { it.downloadUrl.isNotEmpty() }
             .groupBy { it.fid }
             .mapValues { entry -> entry.value.map { it.downloadUrl }.distinct() }
 
-    /** provider 内部续期了 Cookie 就写回账号表，下一次新建客户端才不会又用回旧的 __puus。 */
     private fun syncCredential(kind: PanKind, provider: PanProvider) {
         val source = provider as? SessionCookieProvider ?: return
         val fresh = source.currentCookie()
@@ -1579,13 +2326,11 @@ class GeZiViewModel(app: Application) : AndroidViewModel(app) {
         PanKind.Aliyun -> "https://www.aliyundrive.com/"
         PanKind.Xunlei -> "https://pan.xunlei.com/"
         PanKind.GitHub -> "https://github.com/"
+        PanKind.Direct -> ""
+        PanKind.Ftp -> ""
+        PanKind.Sftp -> ""
     }
 
-    /**
-     * 下载请求头必须与取链时的客户端身份一致（原版 FusionDownloader 的做法）：
-     * UA / Referer / Origin / Accept + 网盘客户端额外头 + 登录 Cookie。
-     * 夸克与 UC 的 CDN 会校验 Cookie，缺失或 UA 不一致都会返回 412。
-     */
     fun downloadHeadersFor(kind: PanKind): Map<String, String> {
         val profile = PanClientProfile.forKind(kind)
         val headers = linkedMapOf(
@@ -1609,7 +2354,6 @@ class GeZiViewModel(app: Application) : AndroidViewModel(app) {
     }
 }
 
-/** 可用的新版本信息。apkUrl 非空时可在软件内直接下载安装。 */
 data class UpdateInfo(
     val version: String,
     val notes: String,
@@ -1620,7 +2364,6 @@ data class UpdateInfo(
     val sha256: String = ""
 )
 
-/** Release Markdown 里的强制更新协议：<!-- GEZI_FORCE_UPDATE: min=x.y.z --> */
 private val FORCE_UPDATE_MARKER = Regex(
     """<!--\s*GEZI_FORCE_UPDATE\s*(?::\s*(?:min\s*=\s*)?([0-9][0-9A-Za-z.\-]*))?\s*-->""",
     RegexOption.IGNORE_CASE
@@ -1633,7 +2376,6 @@ private data class ForceAsset(
     val sha256: String
 )
 
-/** 命中强制更新协议后的信息；UI 只剩下载/打开 Release/重试检查。 */
 data class ForceUpdateInfo(
     val minVersion: String,
     val latestVersion: String,
@@ -1644,7 +2386,6 @@ data class ForceUpdateInfo(
     val sha256: String
 )
 
-/** GitHub 页的界面状态。 */
 data class GitHubUiState(
     val input: String = "",
     val parsing: Boolean = false,
@@ -1654,10 +2395,11 @@ data class GitHubUiState(
     val nodeLabel: String = "",
     val probing: Boolean = false,
     val downloading: Boolean = false,
-    /** 最近一次测速结果（空表示还没测） */
     val nodes: List<MirrorProbe> = emptyList(),
     val token: String = "",
     val accel: Boolean = true,
     val abiFilter: Boolean = true,
     val abi: String = ""
 )
+
+private const val MAX_FOLDER_FILES = 3000

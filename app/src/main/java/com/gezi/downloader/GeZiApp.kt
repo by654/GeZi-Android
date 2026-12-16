@@ -17,7 +17,6 @@ class GeZiApp : Application() {
     }
 }
 
-/** 全局应用上下文与单例服务。 */
 object AppContext {
     lateinit var app: Application
         private set
@@ -41,8 +40,7 @@ object AppContext {
         SoundFx.init()
         SoundFx.enabled = settingsStore.uiSound
         LogStore.i("App", "启动 鸽子下载 v${BuildConfig.VERSION_NAME}，日志文件 ${LogStore.file.absolutePath}")
-        // 任务列表来自磁盘，不依赖内存：上次没下完的继续，暂停的保持暂停
-        downloadManager.restore()
+        Thread({ downloadManager.restore() }, "gezi-restore").start()
     }
 
     val context: Context get() = app

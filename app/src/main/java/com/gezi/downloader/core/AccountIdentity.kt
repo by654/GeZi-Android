@@ -1,6 +1,5 @@
 package com.gezi.downloader.core
 
-/** 从凭证串里解析「这个账号是谁」。 */
 object AccountIdentity {
     private const val XUNLEI_RECORD_PREFIX = "xlrec:"
 

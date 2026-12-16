@@ -3,12 +3,13 @@ package com.gezi.downloader.pan
 import com.gezi.downloader.core.*
 import org.json.JSONObject
 
-/** 按网盘类型 + 凭证串创建 provider。 */
 object PanProviderRegistry {
 
     fun create(kind: PanKind, credential: String): PanProvider = when (kind) {
-        // GitHub 走独立链路（无账号、无取链接口），不经过网盘 provider
         PanKind.GitHub -> throw PanApiException("GitHub 下载无需账号，请在「GitHub」页操作")
+        PanKind.Direct -> throw PanApiException("直链下载无需账号，直接在「下载 → 直链」里粘贴链接")
+        PanKind.Ftp -> throw PanApiException("FTP 下载无需账号，直接在「下载 → 直链」里粘贴 ftp:// 地址")
+        PanKind.Sftp -> throw PanApiException("SFTP 下载无需账号，直接在「下载 → 直链」里粘贴 sftp:// 地址")
         PanKind.Quark -> QuarkProviderAdapter(credential)
         PanKind.Uc -> UcDriveClient(credential)
         PanKind.Aliyun -> {
@@ -42,7 +43,6 @@ object PanProviderRegistry {
                 o.optString("device_private_key")
             )
         } catch (_: Exception) {
-            // 裸 refresh_token
             AliyunTuple(credential, "", "", "")
         }
     }
@@ -58,7 +58,6 @@ object PanProviderRegistry {
                 parts.getOrElse(2) { "" }
             )
         } else {
-            // 裸 pan_token
             XunleiTuple(credential, "", "", "", "")
         }
     }

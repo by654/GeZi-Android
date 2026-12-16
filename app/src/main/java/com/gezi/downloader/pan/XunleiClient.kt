@@ -6,7 +6,6 @@ import org.json.JSONObject
 import java.net.URLEncoder
 import java.util.Base64
 
-/** 迅雷云盘客户端（免转存取直链）。 */
 class XunleiClient(
     private var panToken: String = "",
     private var captchaToken: String = "",
@@ -15,15 +14,11 @@ class XunleiClient(
 
     var deviceId: String = ""
         set(value) {
-            // 统一收敛成 32 位 hex：网页给的是 wdi10.<64 位>，直接送会判「设备不匹配」
             field = XunleiProtocol.shortDeviceId(value)
         }
     var sub: String = ""
-    /** 一次会话内只自动续期一次，避免令牌真失效时把接口打成死循环。 */
     private var renewTried: Boolean = false
-    /** captcha 落盘节流时间戳。 */
     private var lastCaptchaPersist: Long = 0L
-    /** 建临时目录已被验证码拒过一次就不再试，避免每个文件都白跑两轮请求。 */
     private var tempFolderUnavailable: Boolean = false
     private var lastCaptchaError: String = ""
     private var clientId: String = ""
@@ -43,7 +38,6 @@ class XunleiClient(
     override var avatarUrl: String = ""
     override var lastError: String = ""
 
-    // ---------------- 分享 ----------------
 
     override suspend fun listShare(shareRef: PanShareRef, parentFid: String): List<PanFileEntry> {
         val parent = if (parentFid == "0") "" else parentFid
@@ -182,15 +176,6 @@ class XunleiClient(
         return result
     }
 
-    /**
-     * 转存用的临时目录。
-     *
-     * 建目录（`POST /drive/v1/files`）现在会被验证码挡住——同一枚按
-     * `post:/drive/v1/files` 申请的 captcha，转存/批量删除都能过，唯独建目录回
-     * `captcha_invalid`（2026-12 实测）。所以这里**不再把建目录当硬前置**：
-     * 建不出来就返回空串，由调用方转存到根目录——转存响应里的
-     * `params.trace_file_ids` 会给出新文件 id，取链和事后删除都不依赖临时目录。
-     */
     private suspend fun ensureTempFolder(): String {
         if (tempFolderUnavailable) return ""
         val existing = findRootFolder(XunleiConstants.TEMP_FOLDER_NAME)
@@ -312,7 +297,6 @@ class XunleiClient(
         return result
     }
 
-    // ---------------- 自有网盘 ----------------
 
     override suspend fun validate(): Pair<Boolean, String> {
         if (panToken.isEmpty()) {
@@ -341,7 +325,6 @@ class XunleiClient(
         } catch (ex: Exception) {
             val msg = ex.message ?: ""
             if (msg.contains("captcha", true) || msg.contains("验证码")) {
-                // 验证码失败不等于令牌失效，改用列根目录判定
                 try {
                     listOwnDir("")
                     lastError = ""
@@ -412,7 +395,6 @@ class XunleiClient(
         }
     }
 
-    // ---------------- 删除 / 清理 ----------------
 
     private suspend fun batchDelete(ids: List<String>) {
         if (ids.isEmpty()) return
@@ -462,7 +444,6 @@ class XunleiClient(
         }
     }
 
-    // ---------------- HTTP ----------------
 
     private fun fileQuery(): Map<String, String> = mapOf(
         XunleiConstants.DEVICE_ID_PARAM to deviceId,
@@ -489,8 +470,6 @@ class XunleiClient(
     ): Any? {
         val full = buildUrl(url, query)
 
-        // 令牌过期（401 / invalid token）时先静默续期再重放一次：
-        // 迅雷 access_token 约两小时寿命，续期成功用户完全无感，不该逼他重新登录。
         val first = try {
             sendOnce(full, method, jsonBody)
         } catch (ex: PanApiException) {
@@ -499,7 +478,6 @@ class XunleiClient(
         }
         if (!first.needsCaptcha) return first.payload
 
-        // 自动申请 captcha：action 必须与网页一致（小写方法 + 完整路径）
         val action = method.lowercase() + ":" + urlPathOf(url)
         val fresh = initCaptcha(action)
         if (fresh.isEmpty()) {
@@ -515,7 +493,6 @@ class XunleiClient(
         throw PanApiException("迅雷云盘验证码刷新后仍失败")
     }
 
-    /** 判断异常是不是「令牌过期/无效」，只有这类才值得续期重试。 */
     private fun looksExpired(ex: PanApiException): Boolean {
         val status = ex.httpStatus ?: 0
         if (status == 401 || status == 403) return true
@@ -524,10 +501,6 @@ class XunleiClient(
         return keys.any { text.contains(it, ignoreCase = true) }
     }
 
-    /**
-     * 用 refresh_token 换新令牌并就地替换；成功后写回账号库，
-     * 否则进程重启又会拿着已经轮换掉的旧 refresh_token 去刷新（必然 invalid_grant）。
-     */
     private suspend fun renewCredential(): Boolean {
         if (renewTried || refreshToken.isEmpty()) return false
         renewTried = true
@@ -546,12 +519,6 @@ class XunleiClient(
         return true
     }
 
-    /**
-     * 把新换到的 captcha 写回账号库（限流：最多 5 分钟一次）。
-     *
-     * 这枚 token 是链式续期的种子，网页登录抓到的那枚迟早会过时效；
-     * 不写回的话，进程重启后只能用很久以前的种子去换，成功率会掉。
-     */
     private fun persistCaptcha(token: String) {
         if (token.isEmpty()) return
         val now = System.currentTimeMillis()
@@ -568,7 +535,6 @@ class XunleiClient(
         }
     }
 
-    /** 只覆盖「当前账号」，且必须确认库里那条确实是本次用的旧令牌，避免串账号。 */
     private fun persistRenewed(oldAccess: String, fresh: XunleiAuth.Cred) {
         try {
             val store = com.gezi.downloader.AppContext.accountStore
@@ -593,7 +559,6 @@ class XunleiClient(
             "Cache-Control" to "no-cache"
         )
         if (deviceId.isNotEmpty()) headers["X-Device-Id"] = deviceId
-        // 网页自己每个 pan 请求都带 x-client-id；缺了服务端按「未知客户端」处理
         headers["X-Client-Id"] = resolveClientId()
         headers["X-Client-Version"] = XunleiConstants.CLIENT_VERSION
         if (panToken.isNotEmpty()) headers[XunleiConstants.AUTHORIZATION_HEADER] = "Bearer $panToken"
@@ -613,7 +578,6 @@ class XunleiClient(
             return SendOutcome(null, true, resp.body)
         }
         if (resp.status !in 200..299) {
-            // 只记错误字段，不回吐整段响应（里面可能有令牌）；排查 400 时这段是关键线索
             val detail = listOf("error", "error_description", "detail")
                 .mapNotNull { JsonUtil.asString(JsonUtil.get(obj, it))?.takeIf { s -> s.isNotEmpty() } }
                 .joinToString(" / ")
@@ -626,21 +590,6 @@ class XunleiClient(
         return SendOutcome(obj, false)
     }
 
-    /**
-     * 申请当前动作专用的 captcha_token。
-     *
-     * 2026-12 实测的协议（对照 pan.xunlei.com 网页自己的请求）：
-     * - body 只要四个字段：client_id / action / device_id / captcha_token；
-     *   `action` 是 **小写方法 + 完整路径**（如 `get:/drive/v1/files`），
-     *   `captcha_token` 填**当前那枚**——服务端会链式换新，这就是续期方式；
-     * - **不要**带 `meta.captcha_sign`：老的「10 个盐逐轮 md5」算法已经失效，
-     *   带上必然 `invalid captcha_sign`；不带反而正常返回；
-     * - 头要网页形态（`Content-Type: text/plain` + Origin/Referer），
-     *   client_id 用**令牌的 aud**（不是安卓客户端的 Xp6vsxz…，两套不通用）。
-     *
-     * 每一枚 captcha 只对签发时的 action 有效，换接口必须重新申请，
-     * 所以这里按 action 逐个换，而不是"申请一次到处用"。
-     */
     private suspend fun initCaptcha(action: String): String {
         lastCaptchaError = ""
         return try {

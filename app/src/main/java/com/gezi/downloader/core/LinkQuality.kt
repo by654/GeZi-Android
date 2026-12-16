@@ -1,6 +1,5 @@
 package com.gezi.downloader.core
 
-/** 直链质量评估：本地启发式打分排序候选直链。 */
 object LinkQuality {
     const val SHORT_LIFETIME_SECONDS = 600L
 

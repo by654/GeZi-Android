@@ -2,14 +2,11 @@ package com.gezi.downloader.store
 
 import android.content.Context
 
-/** 设置页「全局限速」的合法档位（KB/s），0 = 不限速。 */
 private val VALID_SPEED_LIMITS = setOf(0L, 1024L, 2048L, 5120L, 10240L, 20480L, 51200L)
 
-/** 应用设置。键名与原版 Settings 一一对应。 */
 class SettingsStore(context: Context) {
     private val prefs = context.getSharedPreferences("gezi_settings", Context.MODE_PRIVATE)
 
-    /** 主题：0 浅色 / 1 深色 / 2 跟随系统 */
     var themeMode: Int
         get() = prefs.getInt("theme_mode", 2)
         set(v) = prefs.edit().putInt("theme_mode", v).apply()
@@ -22,37 +19,28 @@ class SettingsStore(context: Context) {
         get() = prefs.getBoolean("follow_system_theme", true)
         set(v) = prefs.edit().putBoolean("follow_system_theme", v).apply()
 
-    /** 同时下载任务数：不再按档位夹取，用户填多少跑多少（仅留一个防手滑的硬边界）。 */
     var concurrentTasks: Int
         get() = prefs.getInt("concurrent_tasks", 2).coerceIn(1, MAX_CONCURRENT_TASKS)
         set(v) = prefs.edit()
             .putInt("concurrent_tasks", v.coerceIn(1, MAX_CONCURRENT_TASKS))
             .apply()
 
-    /** 单文件分片并发上限（取代原版的「机械盘连接上限」），无档位天花板。 */
     var hddThreads: Int
         get() = prefs.getInt("hdd_threads", 128).coerceIn(1, MAX_CHUNK_THREADS)
         set(v) = prefs.edit()
             .putInt("hdd_threads", v.coerceIn(1, MAX_CHUNK_THREADS))
             .apply()
 
-    /**
-     * 全应用同时存在的下载连接总数上限。
-     * 单文件并发 × 同时任务数很容易冲到几千条，线程切换 + 进度回调会把界面拖死；
-     * 默认值 512 足够跑满家用宽带，又不会让 Compose 状态更新压垮主线程。
-     */
     var globalConnectionLimit: Int
         get() = prefs.getInt("global_connection_limit", 512).coerceIn(1, MAX_CHUNK_THREADS)
         set(v) = prefs.edit()
             .putInt("global_connection_limit", v.coerceIn(1, MAX_CHUNK_THREADS))
             .apply()
 
-    /** 界面音效（按钮点击、任务完成/失败提示音）。 */
     var uiSound: Boolean
         get() = prefs.getBoolean("ui_sound", true)
         set(v) = prefs.edit().putBoolean("ui_sound", v).apply()
 
-    /** 迅雷登录用的设备标识（32 位 hex），持久化复用，避免每次登录都被当成新设备。 */
     val xunleiDeviceId: String
         get() {
             val saved = prefs.getString("xunlei_device_id", "") ?: ""
@@ -62,16 +50,10 @@ class SettingsStore(context: Context) {
             return fresh
         }
 
-    /** 全局总速上限（KB/s），0 表示不限速。 */
     var globalSpeedLimitKB: Long
         get() = prefs.getLong("speed_limit_kb", 0)
         set(v) = prefs.edit().putLong("speed_limit_kb", v).apply()
 
-    /**
-     * 全局限速（KB/s），0 = 不限速。
-     * 旧版本存过 512 这类不在选项里的值，读出来界面会显示「不限速」实际却卡在 512KB/s，
-     * 所以非法值统一按不限速处理。
-     */
     var maxTotalSpeedKB: Long
         get() {
             val v = prefs.getLong("max_total_speed_kb", 0)
@@ -79,12 +61,10 @@ class SettingsStore(context: Context) {
         }
         set(v) = prefs.edit().putLong("max_total_speed_kb", v).apply()
 
-    /** 是否使用系统代理（Android 跟随 Wi‑Fi / 流量网络的代理设置）。 */
     var useSystemProxy: Boolean
         get() = prefs.getBoolean("use_system_proxy", true)
         set(v) = prefs.edit().putBoolean("use_system_proxy", v).apply()
 
-    /** 链接池换链加速：下载掉速时自动换新直链（默认开）。 */
     var linkPool: Boolean
         get() {
             if (!prefs.contains("link_pool_v2")) {
@@ -95,53 +75,184 @@ class SettingsStore(context: Context) {
         }
         set(v) = prefs.edit().putBoolean("link_pool_v2", v).apply()
 
-    /** 下载完成后自动清理云盘转存文件。 */
     var autoClean: Boolean
         get() = prefs.getBoolean("auto_clean", true)
         set(v) = prefs.edit().putBoolean("auto_clean", v).apply()
 
-    /** 下载完成后全量哈希校验。 */
     var strictVerify: Boolean
         get() = prefs.getBoolean("strict_verify", false)
         set(v) = prefs.edit().putBoolean("strict_verify", v).apply()
 
-    /** 复制分享链接时自动解析。 */
+    var autoClassify: Boolean
+        get() = prefs.getBoolean("auto_classify", false)
+        set(v) = prefs.edit().putBoolean("auto_classify", v).apply()
+
+    var conflictPolicy: Int
+        get() = prefs.getInt("conflict_policy", 0).coerceIn(0, 2)
+        set(v) = prefs.edit().putInt("conflict_policy", v.coerceIn(0, 2)).apply()
+
+    var keepDays: Int
+        get() = prefs.getInt("keep_days", 0).coerceIn(0, 3650)
+        set(v) = prefs.edit().putInt("keep_days", v.coerceIn(0, 3650)).apply()
+
+    var maskNotification: Boolean
+        get() = prefs.getBoolean("mask_notification", false)
+        set(v) = prefs.edit().putBoolean("mask_notification", v).apply()
+
+    var appPin: String
+        get() = prefs.getString("app_pin", "") ?: ""
+        set(v) = prefs.edit().putString("app_pin", v.trim()).apply()
+
+    var appPinHash: String
+        get() = prefs.getString("app_pin_hash", "") ?: ""
+        set(v) = prefs.edit().putString("app_pin_hash", v).apply()
+
+    fun hasAppPin(): Boolean = appPinHash.isNotEmpty() || appPin.isNotEmpty()
+
+    fun setAppPinSecure(pin: String) {
+        val p = pin.trim()
+        if (p.isEmpty()) {
+            prefs.edit().putString("app_pin", "").putString("app_pin_hash", "").apply()
+            return
+        }
+        val salt = java.security.SecureRandom().let { r ->
+            val b = ByteArray(16)
+            r.nextBytes(b)
+            b.joinToString("") { "%02x".format(it) }
+        }
+        prefs.edit().putString("app_pin", "").putString("app_pin_hash", salt + ":" + pinHash(salt, p)).apply()
+    }
+
+    fun verifyAppPin(pin: String): Boolean {
+        val h = appPinHash
+        if (h.contains(':')) {
+            val salt = h.substringBefore(':')
+            return pinHash(salt, pin) == h.substringAfter(':')
+        }
+        val legacy = appPin
+        if (legacy.isEmpty()) return false
+        val ok = legacy == pin
+        if (ok) setAppPinSecure(pin)
+        return ok
+    }
+
+    private fun pinHash(salt: String, pin: String): String {
+        val md = java.security.MessageDigest.getInstance("SHA-256")
+        val d = md.digest((salt + ":" + pin).toByteArray(Charsets.UTF_8))
+        return d.joinToString("") { "%02x".format(it) }
+    }
+
+    var subscribedRepos: String
+        get() = prefs.getString("subscribed_repos", "") ?: ""
+        set(v) = prefs.edit().putString("subscribed_repos", v).apply()
+
+    fun subscribedList(): List<String> =
+        subscribedRepos.split(',').map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+
+    var customRules: String
+        get() = prefs.getString("custom_rules", "") ?: ""
+        set(v) = prefs.edit().putString("custom_rules", v.trim()).apply()
+
+    var locale: String
+        get() = prefs.getString("locale", "zh") ?: "zh"
+        set(v) = prefs.edit().putString("locale", v).apply()
+
+    var bestGithubNodePrefix: String
+        get() = prefs.getString("best_github_node_prefix", "") ?: ""
+        set(v) = prefs.edit().putString("best_github_node_prefix", v).apply()
+
+    var searchEngine: String
+        get() = prefs.getString("search_engine", "baidu") ?: "baidu"
+        set(v) = prefs.edit().putString("search_engine", v).apply()
+
+    var customSearchUrl: String
+        get() = prefs.getString("custom_search_url", "https://www.baidu.com/s?wd=%s")
+            ?: "https://www.baidu.com/s?wd=%s"
+        set(v) = prefs.edit().putString("custom_search_url", v.trim()).apply()
+
+    var browserDesktopUa: Boolean
+        get() = prefs.getBoolean("browser_desktop_ua", false)
+        set(v) = prefs.edit().putBoolean("browser_desktop_ua", v).apply()
+
+    var wifiOnlyDownload: Boolean
+        get() = prefs.getBoolean("wifi_only_download", false)
+        set(v) = prefs.edit().putBoolean("wifi_only_download", v).apply()
+
+    var relockOnBackground: Boolean
+        get() = prefs.getBoolean("relock_on_background", false)
+        set(v) = prefs.edit().putBoolean("relock_on_background", v).apply()
+
+    fun exportJson(): String {
+        val obj = org.json.JSONObject()
+        prefs.all.forEach { (k, v) ->
+            if (k == "app_pin" || k == "app_pin_hash" || k == "github_token_enc") return@forEach
+            when (v) {
+                is Boolean, is Int, is Long, is Float, is String -> obj.put(k, v)
+                is Set<*> -> {
+                    val arr = org.json.JSONArray()
+                    v.forEach { arr.put(it) }
+                    obj.put(k, arr)
+                }
+            }
+        }
+        return obj.toString(2)
+    }
+
+    fun importJson(raw: String): Int {
+        if (raw.isBlank()) return 0
+        val obj = org.json.JSONObject(raw)
+        val e = prefs.edit()
+        var n = 0
+        obj.keys().forEach { key ->
+            if (key == "app_pin" || key == "app_pin_hash" || key == "github_token_enc") return@forEach
+            val v = obj.opt(key) ?: return@forEach
+            when (v) {
+                is Boolean -> { e.putBoolean(key, v); n++ }
+                is Int -> { e.putInt(key, v); n++ }
+                is Long -> { e.putLong(key, v); n++ }
+                is Double -> { e.putInt(key, v.toInt()); n++ }
+                is String -> { e.putString(key, v); n++ }
+                is org.json.JSONArray -> {
+                    val set = mutableSetOf<String>()
+                    for (i in 0 until v.length()) set.add(v.optString(i))
+                    e.putStringSet(key, set)
+                    n++
+                }
+            }
+        }
+        e.apply()
+        return n
+    }
+
+    fun resetDefaults() {
+        prefs.edit().clear().apply()
+    }
+
     var clipboardAutoParse: Boolean
         get() = prefs.getBoolean("clipboard_auto_parse", false)
         set(v) = prefs.edit().putBoolean("clipboard_auto_parse", v).apply()
 
-    /** 后台下载（前台服务保活）。 */
     var backgroundDownload: Boolean
         get() = prefs.getBoolean("background_download", true)
         set(v) = prefs.edit().putBoolean("background_download", v).apply()
 
-    /** 边下边播。 */
     var playerEnabled: Boolean
         get() = prefs.getBoolean("player_enabled", true)
         set(v) = prefs.edit().putBoolean("player_enabled", v).apply()
 
-    /** 自定义下载目录，空表示用应用默认目录。 */
     var downloadDir: String
         get() = prefs.getString("download_dir", "") ?: ""
         set(v) = prefs.edit().putString("download_dir", v).apply()
 
-    /** 完成后保存到公共下载目录 Download/GeZi（Android 10+ 无需任何存储权限）。 */
     var publicDownloads: Boolean
         get() = prefs.getBoolean("public_downloads", true)
         set(v) = prefs.edit().putBoolean("public_downloads", v).apply()
 
-    /** 用户选择「不再提示」的版本号。 */
     var ignoredVersion: String
         get() = prefs.getString("ignored_version", "") ?: ""
         set(v) = prefs.edit().putString("ignored_version", v).apply()
 
-    // ---------------- GitHub ----------------
 
-    /**
-     * GitHub Personal Access Token（可选）。
-     * 未登录时 API 限额 60 次/小时（按出口 IP），填了之后 5000 次/小时，还能访问私有仓库。
-     * 与网盘凭证一样用 Keystore 加密后再落盘，不存明文。
-     */
     var githubToken: String
         get() {
             val stored = prefs.getString("github_token_enc", "") ?: ""
@@ -152,17 +263,14 @@ class SettingsStore(context: Context) {
             prefs.edit().putString("github_token_enc", enc).apply()
         }
 
-    /** GitHub 是否走加速节点（关闭后只用直连，适合能直连的网络）。 */
     var githubAccel: Boolean
         get() = prefs.getBoolean("github_accel", true)
         set(v) = prefs.edit().putBoolean("github_accel", v).apply()
 
-    /** GitHub 资产默认只勾选匹配本机 ABI 的文件。 */
     var githubAbiFilter: Boolean
         get() = prefs.getBoolean("github_abi_filter", true)
         set(v) = prefs.edit().putBoolean("github_abi_filter", v).apply()
 
-    // ---------------- 单网盘连接数 ----------------
 
     var quarkThreads: Int
         get() = prefs.getInt("quark_threads_v2", 128)
@@ -180,11 +288,6 @@ class SettingsStore(context: Context) {
         get() = prefs.getInt("xunlei_threads_v2", 32)
         set(v) = prefs.edit().putInt("xunlei_threads_v2", v).apply()
 
-    /**
-     * GitHub 单文件并发。
-     * 公共镜像对单 IP 的并发很敏感，32 条会把节点压出「206 但流被掐断」，
-     * 所以默认只开 16 条；能直连且想跑满的用户可自行调高。
-     */
     var githubThreads: Int
         get() = prefs.getInt("github_threads_v2", 16)
         set(v) = prefs.edit().putInt("github_threads_v2", v.coerceIn(1, MAX_CHUNK_THREADS)).apply()
@@ -210,9 +313,7 @@ class SettingsStore(context: Context) {
     }
 }
 
-/** 同时下载任务数的手滑边界。 */
 const val MAX_CONCURRENT_TASKS = 64
 
-/** 单文件并发连接数 / 分片数的手滑边界。 */
 const val MAX_CHUNK_THREADS = 4096
 

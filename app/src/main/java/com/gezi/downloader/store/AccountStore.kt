@@ -5,7 +5,6 @@ import com.gezi.downloader.core.PanKind
 import org.json.JSONArray
 import org.json.JSONObject
 
-/** 账号档案。同一网盘可以保存多个账号，其中一个为当前使用账号。 */
 data class Account(
     val kind: PanKind,
     val credential: String,
@@ -21,7 +20,6 @@ data class Account(
         }
 }
 
-/** 账号持久化存储（凭证经 Keystore 加密，支持多账号与切换）。 */
 class AccountStore(context: Context) {
     private val prefs = context.getSharedPreferences("gezi_accounts", Context.MODE_PRIVATE)
 
@@ -49,7 +47,6 @@ class AccountStore(context: Context) {
         return migrateLegacy()
     }
 
-    /** 每个网盘的当前账号。 */
     fun byKind(kind: PanKind): Account? {
         val activeKey = activeKeys()[kind.name]
         val list = all().filter { it.kind == kind }
@@ -62,7 +59,6 @@ class AccountStore(context: Context) {
 
     fun isActive(account: Account): Boolean = byKind(account.kind)?.stableKey == account.stableKey
 
-    /** 新增或更新账号，并设为该网盘的当前账号。 */
     fun save(account: Account) {
         val list = all().filterNot { it.stableKey == account.stableKey }.toMutableList()
         val merged = account.copy(key = account.stableKey)
@@ -122,7 +118,6 @@ class AccountStore(context: Context) {
         prefs.edit().putString("account_list", arr.toString()).apply()
     }
 
-    /** 旧版单账号结构迁移。 */
     private fun migrateLegacy(): List<Account> {
         val raw = prefs.getString("accounts", "") ?: ""
         if (raw.isEmpty()) return emptyList()

@@ -1,6 +1,5 @@
 package com.gezi.downloader.pan
 
-/** UC 网盘端点与常量。 */
 object UcConstants {
     const val API_BASE = "https://pc-api.uc.cn"
     const val WEB_BASE = "https://drive.uc.cn"

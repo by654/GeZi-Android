@@ -82,25 +82,26 @@ fun DownloadScreen(vm: GeZiViewModel) {
         val compact = maxWidth < 560.dp
         val pad = if (compact) GeZiDimen.pagePaddingCompact else GeZiDimen.pagePadding
         Column(Modifier.fillMaxSize().padding(horizontal = pad, vertical = pad)) {
-            // 页头
-            PageTitle("下载")
-            TertiaryText(
-                "粘贴分享链接解析，或先登录后在「我的网盘」里选择文件",
-                Modifier.padding(top = 3.dp)
-            )
-            Spacer(Modifier.height(16.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f).padding(end = 8.dp)) {
+                    PageTitle("下载")
+                    TertiaryText(
+                        "粘贴分享链接解析，或先登录后在「我的网盘」里选择文件",
+                        Modifier.padding(top = 3.dp)
+                    )
+                }
+                GhostButton("解析历史", { showHistory = true })
+                Spacer(Modifier.width(2.dp))
+                GhostButton("收藏", { showFavorites = true })
+            }
+            Spacer(Modifier.height(14.dp))
 
-            // 模式切换 + 历史入口
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Segmented(
-                    options = listOf("分享链接", "我的网盘"),
+                    options = listOf("分享链接", "我的网盘", "直链"),
                     selectedIndex = mode,
                     onSelect = { vm.setMode(it) }
                 )
-                Spacer(Modifier.weight(1f))
-                GhostButton("解析历史", { showHistory = true })
-                Spacer(Modifier.width(4.dp))
-                GhostButton("收藏", { showFavorites = true })
             }
             Spacer(Modifier.height(12.dp))
 
@@ -151,7 +152,7 @@ fun DownloadScreen(vm: GeZiViewModel) {
                         loadingLinks = loadingLinks
                     )
                 }
-            } else {
+            } else if (mode == 1) {
                 OwnDriveArea(
                     vm = vm,
                     compact = compact,
@@ -163,6 +164,8 @@ fun DownloadScreen(vm: GeZiViewModel) {
                     selected = ownSelected,
                     loadingLinks = loadingLinks
                 )
+            } else {
+                DirectLinkPanel(vm)
             }
             }
         }
@@ -280,7 +283,6 @@ private fun FileListArea(
 ) {
     val colors = geziColors
     Column(Modifier.fillMaxSize()) {
-        // 竖屏宽度不够时，面包屑与操作按钮分两行，避免互相挤压
         Row(verticalAlignment = Alignment.CenterVertically) {
             if (path.size > 1) {
                 GhostButton("返回上级", onBack)
@@ -326,7 +328,16 @@ private fun FileListArea(
             Modifier.fillMaxWidth().padding(top = 12.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            TertiaryText("已选 ${selected.size} 项")
+            val chosen = files.filter { it.fid in selected }
+            val chosenSize = chosen.filter { !it.isDir }.sumOf { it.size }
+            val hasDir = chosen.any { it.isDir }
+            TertiaryText(
+                buildString {
+                    append("已选 ${selected.size} 项")
+                    if (chosenSize > 0) append(" · ${formatSize(chosenSize)}")
+                    if (hasDir) append("（含文件夹，下载时自动展开）")
+                }
+            )
             Spacer(Modifier.weight(1f))
             if (loadingLinks) {
                 CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp, color = colors.primary)
@@ -364,7 +375,6 @@ private fun OwnDriveArea(
             return@Column
         }
 
-        // 网盘切换
         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             accounts.forEach { pan ->
                 val active = pan == kind
@@ -385,7 +395,6 @@ private fun OwnDriveArea(
         }
         Spacer(Modifier.height(10.dp))
 
-        // 面包屑
         Row(verticalAlignment = Alignment.CenterVertically) {
             if (path.size > 1) {
                 GhostButton("返回上级", { vm.ownBack() })
@@ -408,6 +417,14 @@ private fun OwnDriveArea(
             )
         }
 
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("共 ${files.size} 项", fontSize = 12.sp, color = colors.textTertiary)
+            Spacer(Modifier.weight(1f))
+            GhostButton("全选", { vm.selectAllOwn() })
+            GhostButton("清空", { vm.clearOwnSelection() })
+        }
+        Spacer(Modifier.height(4.dp))
+
         if (files.isEmpty() && !loading) {
             EmptyState("这个目录是空的", "", Icons.Filled.Cloud)
         } else {
@@ -429,12 +446,20 @@ private fun OwnDriveArea(
         }
 
         DividerLine()
-        // 操作区分两行：竖屏下「已选 / 删除 / 导出直链 / 下载选中」挤在一行必然错位
         Row(
             Modifier.fillMaxWidth().padding(top = 10.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            TertiaryText("已选 ${selected.size} 项")
+            val chosen = files.filter { it.fid in selected }
+            val chosenSize = chosen.filter { !it.isDir }.sumOf { it.size }
+            val hasDir = chosen.any { it.isDir }
+            TertiaryText(
+                buildString {
+                    append("已选 ${selected.size} 项")
+                    if (chosenSize > 0) append(" · ${formatSize(chosenSize)}")
+                    if (hasDir) append("（含文件夹，下载时自动展开）")
+                }
+            )
             Spacer(Modifier.weight(1f))
             if (selected.isNotEmpty()) {
                 GhostButton("删除", { confirmDelete = true }, tint = colors.danger)
@@ -476,12 +501,29 @@ private fun OwnDriveArea(
 private fun HistoryDialog(vm: GeZiViewModel, onDismiss: () -> Unit) {
     val history by vm.history.collectAsState()
     val fmt = remember { SimpleDateFormat("MM-dd HH:mm", Locale.getDefault()) }
+    var query by remember { mutableStateOf("") }
+    val filtered = remember(history, query) {
+        val q = query.trim()
+        if (q.isEmpty()) history
+        else history.filter { it.title.contains(q, true) || it.url.contains(q, true) }
+    }
     GeZiDialog("解析历史", onDismiss) {
+        if (history.isNotEmpty()) {
+            AppTextField(
+                value = query,
+                onValueChange = { query = it },
+                modifier = Modifier.fillMaxWidth(),
+                placeholder = "搜索历史记录"
+            )
+            Spacer(Modifier.height(8.dp))
+        }
         if (history.isEmpty()) {
             EmptyState("还没有解析记录", "", Icons.Filled.History)
+        } else if (filtered.isEmpty()) {
+            EmptyState("没有匹配的历史记录", "换个关键词试试", Icons.Filled.History)
         } else {
-            LazyColumn(Modifier.heightIn(max = 420.dp)) {
-                items(history, key = { it.url }) { item ->
+            LazyColumn(Modifier.heightIn(max = 380.dp)) {
+                items(filtered, key = { it.url }) { item ->
                     Row(
                         Modifier
                             .fillMaxWidth()
@@ -520,12 +562,30 @@ private fun HistoryDialog(vm: GeZiViewModel, onDismiss: () -> Unit) {
 @Composable
 private fun FavoritesDialog(vm: GeZiViewModel, onDismiss: () -> Unit) {
     val favorites by vm.favorites.collectAsState()
+    var query by remember { mutableStateOf("") }
+    var confirmClear by remember { mutableStateOf(false) }
+    val filtered = remember(favorites, query) {
+        val q = query.trim()
+        if (q.isEmpty()) favorites
+        else favorites.filter { it.title.contains(q, true) || it.url.contains(q, true) }
+    }
     GeZiDialog("收藏", onDismiss) {
+        if (favorites.isNotEmpty()) {
+            AppTextField(
+                value = query,
+                onValueChange = { query = it },
+                modifier = Modifier.fillMaxWidth(),
+                placeholder = "搜索收藏"
+            )
+            Spacer(Modifier.height(8.dp))
+        }
         if (favorites.isEmpty()) {
             EmptyState("还没有收藏", "在链接输入框右键收藏，或解析后手动收藏", Icons.Filled.Star)
+        } else if (filtered.isEmpty()) {
+            EmptyState("没有匹配的收藏", "换个关键词试试", Icons.Filled.Star)
         } else {
-            LazyColumn(Modifier.heightIn(max = 420.dp)) {
-                items(favorites, key = { it.url }) { item ->
+            LazyColumn(Modifier.heightIn(max = 360.dp)) {
+                items(filtered, key = { it.url }) { item ->
                     Row(
                         Modifier
                             .fillMaxWidth()
@@ -552,6 +612,89 @@ private fun FavoritesDialog(vm: GeZiViewModel, onDismiss: () -> Unit) {
                     }
                 }
             }
+            Spacer(Modifier.height(8.dp))
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                GhostButton("清空收藏", { confirmClear = true }, tint = geziColors.danger)
+            }
         }
+    }
+    if (confirmClear) {
+        GeZiDialog("清空收藏", { confirmClear = false }, width = 380.dp) {
+            SecondaryText("确定清空全部收藏？此操作不可恢复。")
+            Spacer(Modifier.height(14.dp))
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                GhostButton("取消", { confirmClear = false })
+                Spacer(Modifier.width(8.dp))
+                DangerButton("确认清空", {
+                    confirmClear = false
+                    vm.clearFavorites()
+                })
+            }
+        }
+    }
+}
+
+@Composable
+private fun DirectLinkPanel(vm: GeZiViewModel) {
+    var url by remember { mutableStateOf("") }
+    var webdav by remember { mutableStateOf(false) }
+    var user by remember { mutableStateOf("") }
+    var pass by remember { mutableStateOf("") }
+    Column(Modifier.fillMaxSize()) {
+        AppTextField(
+            value = url,
+            onValueChange = { url = it },
+            modifier = Modifier.fillMaxWidth(),
+            placeholder = "https://example.com/file.zip"
+        )
+        Spacer(Modifier.height(10.dp))
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            SolidButton(
+                text = "开始下载",
+                onClick = {
+                    val u = url.trim().lowercase()
+                    when {
+                        u.startsWith("ftp://") || u.startsWith("sftp://") ->
+                            vm.downloadRemoteLink(url, user, pass)
+                        webdav -> vm.downloadWebdav(url, user, pass)
+                        else -> vm.downloadDirectLink(url)
+                    }
+                },
+                enabled = url.isNotBlank()
+            )
+            Spacer(Modifier.width(8.dp))
+            GhostButton("内置浏览器打开", {
+                if (url.isBlank()) vm.toast("先输入要打开的网址")
+                else vm.requestOpenBrowser(url)
+            })
+        }
+        Spacer(Modifier.height(2.dp))
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            GhostButton(if (webdav) "账号 ✓" else "账号（WebDAV/FTP/SFTP）", { webdav = !webdav })
+        }
+        if (webdav) {
+            Spacer(Modifier.height(8.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                AppTextField(
+                    value = user,
+                    onValueChange = { user = it },
+                    modifier = Modifier.weight(1f),
+                    placeholder = "用户名"
+                )
+                Spacer(Modifier.width(6.dp))
+                AppTextField(
+                    value = pass,
+                    onValueChange = { pass = it },
+                    modifier = Modifier.weight(1f),
+                    placeholder = "密码"
+                )
+            }
+        }
+        Spacer(Modifier.height(14.dp))
+        TipCard(
+            "支持 HTTP(S) 直链、ftp:// 与 sftp:// 地址；直链自动分片多线程下载。" +
+                "WebDAV 或 FTP/SFTP 点「账号」填写用户名/密码；" +
+                "站点下载链接可用「内置浏览器打开」后直接接管下载。"
+        )
     }
 }
