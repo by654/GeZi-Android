@@ -3,12 +3,14 @@ package com.gezi.downloader.download
 object ChunkSplitter {
     const val MAX_REAL_CONCURRENCY = 4096
 
-    private const val MIN_SEGMENT = 256L * 1024
+    private const val MIN_SEGMENT = 16L * 1024
 
     data class Range(val start: Long, val end: Long)
 
     private fun targetSegment(total: Long): Long = when {
-        total < 4L * 1024 * 1024 -> MIN_SEGMENT
+        total < 512L * 1024 -> 16L * 1024
+        total < 2L * 1024 * 1024 -> 32L * 1024
+        total < 8L * 1024 * 1024 -> 128L * 1024
         total < 32L * 1024 * 1024 -> 1024L * 1024
         total < 256L * 1024 * 1024 -> 2L * 1024 * 1024
         else -> 4L * 1024 * 1024

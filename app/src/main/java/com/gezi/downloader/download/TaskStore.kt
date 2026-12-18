@@ -16,6 +16,12 @@ object TaskStore {
 
     private const val TAG = "TaskStore"
 
+    data class SavedChunk(
+        val start: Long,
+        val end: Long,
+        val position: Long
+    )
+
     data class Snapshot(
         val task: DownloadTask,
         val state: DownloadState,
@@ -30,7 +36,8 @@ object TaskStore {
         val verifyState: String = "",
         val healCount: Int = 0,
         val retryCount: Long = 0,
-        val speedHistory: List<Long> = emptyList()
+        val speedHistory: List<Long> = emptyList(),
+        val chunks: List<SavedChunk> = emptyList()
     )
 
     private fun file(): File = File(AppContext.app.filesDir, "tasks.json")
@@ -40,9 +47,8 @@ object TaskStore {
             val arr = JSONArray()
             for (s in list) {
                 val t = s.task
-                arr.put(
-                    JSONObject()
-                        .put("id", t.id)
+                val o = JSONObject()
+                    .put("id", t.id)
                         .put("name", t.name)
                         .put("url", t.url)
                         .put("referer", t.referer)
@@ -61,6 +67,7 @@ object TaskStore {
                         .put("priority", t.priority)
                         .put("maxSpeedKB", t.maxSpeedKB)
                         .put("relativeDir", t.relativeDir)
+                        .put("segmentView", t.segmentView)
                         .put("state", s.state.name)
                         .put("downloaded", s.downloaded)
                         .put("savedPath", s.savedPath)
@@ -76,7 +83,14 @@ object TaskStore {
                         .put("speedHistory", JSONArray(s.speedHistory))
                         .put("headers", JSONObject(t.headers))
                         .put("urls", JSONArray(t.urls))
-                )
+                if (s.chunks.isNotEmpty()) {
+                    val carr = JSONArray()
+                    s.chunks.forEach { c ->
+                        carr.put(JSONArray().put(c.start).put(c.end).put(c.position))
+                    }
+                    o.put("chunks", carr)
+                }
+                arr.put(o)
             }
             file().writeText(arr.toString())
         } catch (e: Exception) {
@@ -122,13 +136,23 @@ object TaskStore {
                     token = o.optString("token"),
                     priority = o.optInt("priority", 0),
                     maxSpeedKB = o.optInt("maxSpeedKB", 0),
-                    relativeDir = o.optString("relativeDir")
+                    relativeDir = o.optString("relativeDir"),
+                    segmentView = o.optBoolean("segmentView", false)
                 )
                 val state = runCatching { DownloadState.valueOf(o.optString("state", "Paused")) }
                     .getOrDefault(DownloadState.Paused)
                 val history = mutableListOf<Long>()
                 o.optJSONArray("speedHistory")?.let { a ->
                     for (j in 0 until a.length()) history.add(a.optLong(j))
+                }
+                val savedChunks = mutableListOf<SavedChunk>()
+                o.optJSONArray("chunks")?.let { a ->
+                    for (j in 0 until a.length()) {
+                        val c = a.optJSONArray(j) ?: continue
+                        if (c.length() >= 3) {
+                            savedChunks.add(SavedChunk(c.optLong(0), c.optLong(1), c.optLong(2)))
+                        }
+                    }
                 }
                 Snapshot(
                     task = task,
@@ -144,7 +168,8 @@ object TaskStore {
                     verifyState = o.optString("verifyState"),
                     healCount = o.optInt("healCount"),
                     retryCount = o.optLong("retryCount"),
-                    speedHistory = history
+                    speedHistory = history,
+                    chunks = savedChunks
                 )
             }
         } catch (e: Exception) {

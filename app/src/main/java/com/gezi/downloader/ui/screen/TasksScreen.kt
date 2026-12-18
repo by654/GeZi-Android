@@ -34,6 +34,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
@@ -43,11 +44,14 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.gezi.downloader.download.ChunkStatus
+import com.gezi.downloader.download.ChunkUi
 import com.gezi.downloader.download.DownloadState
 import com.gezi.downloader.download.TaskInfo
 import com.gezi.downloader.openLocalFileWithChooser
@@ -226,7 +230,10 @@ fun TasksScreen(vm: GeZiViewModel) {
                                     .show()
                             },
                             onPriority = { vm.setTaskPriority(info.task.id, it) },
-                            onSpeedLimit = { vm.setTaskSpeedLimit(info.task.id, it) }
+                            onSpeedLimit = { vm.setTaskSpeedLimit(info.task.id, it) },
+                            onToggleSegmentView = {
+                                vm.setTaskSegmentView(info.task.id, !info.task.segmentView)
+                            }
                         )
                     }
                 }
@@ -253,7 +260,8 @@ private fun TaskCard(
     onShare: () -> Unit,
     onCopyLink: () -> Unit,
     onPriority: (Int) -> Unit,
-    onSpeedLimit: (Int) -> Unit
+    onSpeedLimit: (Int) -> Unit,
+    onToggleSegmentView: () -> Unit
 ) {
     val colors = geziColors
     var showFileMenu by remember { mutableStateOf(false) }
@@ -420,9 +428,35 @@ private fun TaskCard(
             }
         }
 
+        if (state == DownloadState.Running && p.error.isNotEmpty()) {
+            Spacer(Modifier.height(6.dp))
+            Box(
+                Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(GeZiDimen.badgeRadius))
+                    .background(colors.warningLight)
+                    .padding(horizontal = 10.dp, vertical = 7.dp)
+            ) {
+                Text(p.error, fontSize = 11.sp, color = colors.warning, maxLines = 2)
+            }
+        }
+
         if (expanded) {
-            Spacer(Modifier.height(12.dp))
-            TaskDetail(info)
+            Spacer(Modifier.height(10.dp))
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    if (info.task.segmentView) "分片详情" else "任务详情",
+                    fontSize = 11.sp,
+                    color = colors.textTertiary,
+                    modifier = Modifier.weight(1f)
+                )
+                GhostButton(
+                    if (info.task.segmentView) "返回普通详情" else "分片视图",
+                    onToggleSegmentView
+                )
+            }
+            Spacer(Modifier.height(4.dp))
+            if (info.task.segmentView) SegmentDetail(info) else TaskDetail(info)
             Spacer(Modifier.height(8.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 GhostButton("复制直链", onCopyLink)
@@ -592,3 +626,203 @@ private fun MenuSectionLabel(text: String) {
         modifier = Modifier.padding(start = 12.dp, end = 12.dp, top = 6.dp, bottom = 2.dp)
     )
 }
+
+@Composable
+private fun SegmentDetail(info: TaskInfo) {
+    val colors = geziColors
+    val chunks = info.stats.chunks
+    val p = info.progress
+    var onlyActive by remember { mutableStateOf(false) }
+    if (chunks.isEmpty()) {
+        TertiaryText("当前任务没有分片数据（单连接下载、等待中或尚未开始分片）。")
+        return
+    }
+    val doneCount = chunks.count { it.status == ChunkStatus.Completed }
+    val activeCount = chunks.count { it.status == ChunkStatus.Downloading }
+    val errorCount = chunks.count { it.status == ChunkStatus.Error }
+    val waitingCount = chunks.size - doneCount - activeCount - errorCount
+    val shown = remember(chunks, onlyActive) {
+        if (onlyActive) chunks.filter { it.status != ChunkStatus.Completed } else chunks
+    }
+    val digits = remember(chunks.size) { chunks.size.toString().length.coerceAtLeast(2) }
+
+    Text(
+        "共 ${chunks.size} 片 · 完成 $doneCount · 下载中 $activeCount · 重试 $errorCount · 等待 $waitingCount",
+        fontSize = 11.sp,
+        color = colors.textSecondary
+    )
+    Spacer(Modifier.height(7.dp))
+    SegmentBar(chunks)
+    Spacer(Modifier.height(7.dp))
+    Row(
+        Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        LegendItem(colors.success, "完成")
+        Spacer(Modifier.width(10.dp))
+        LegendItem(colors.primary, "下载中")
+        Spacer(Modifier.width(10.dp))
+        LegendItem(colors.danger, "失败重试")
+        Spacer(Modifier.width(10.dp))
+        LegendItem(colors.primary.copy(alpha = 0.28f), "等待")
+    }
+    Spacer(Modifier.height(8.dp))
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Text(
+            "分片状态  显示 ${shown.size} / ${chunks.size}",
+            fontSize = 10.5.sp,
+            color = colors.textTertiary,
+            modifier = Modifier.weight(1f)
+        )
+        GhostButton(if (onlyActive) "查看全部" else "仅看活动", { onlyActive = !onlyActive })
+    }
+    Spacer(Modifier.height(2.dp))
+    LazyColumn(
+        Modifier
+            .fillMaxWidth()
+            .heightIn(min = 44.dp, max = 240.dp)
+            .clip(RoundedCornerShape(GeZiDimen.badgeRadius))
+            .background(colors.surfaceSunken)
+            .padding(horizontal = 10.dp, vertical = 4.dp)
+    ) {
+        items(shown, key = { it.index }) { c ->
+            SegmentRow(c, digits)
+        }
+    }
+}
+
+@Composable
+private fun SegmentBar(chunks: List<ChunkUi>) {
+    val colors = geziColors
+    val totalBytes = remember(chunks) {
+        chunks.sumOf { (it.end - it.start + 1).coerceAtLeast(1L) }.coerceAtLeast(1L)
+    }
+    Box(
+        Modifier
+            .fillMaxWidth()
+            .height(18.dp)
+            .clip(RoundedCornerShape(4.dp))
+            .background(colors.surfaceSunken)
+    ) {
+        Canvas(Modifier.fillMaxSize()) {
+            val w = size.width
+            val h = size.height
+            chunks.forEach { c ->
+                val len = (c.end - c.start + 1).coerceAtLeast(1L)
+                val x0 = (c.start.toDouble() / totalBytes * w).toFloat().coerceIn(0f, w)
+                val x1 = ((c.end + 1).toDouble() / totalBytes * w).toFloat().coerceIn(x0, w)
+                val cw = (x1 - x0).coerceAtLeast(0.5f)
+                val doneFrac = when (c.status) {
+                    ChunkStatus.Completed, ChunkStatus.Error -> 1f
+                    else -> ((c.position - c.start).toFloat() / len).coerceIn(0f, 1f)
+                }
+                val fillColor = when (c.status) {
+                    ChunkStatus.Completed -> colors.success
+                    ChunkStatus.Error -> colors.danger
+                    ChunkStatus.Downloading -> colors.primary
+                    ChunkStatus.Waiting -> colors.primary.copy(alpha = 0.28f)
+                }
+                if (doneFrac > 0f) {
+                    drawRect(
+                        color = fillColor,
+                        topLeft = Offset(x0, 0f),
+                        size = Size(cw * doneFrac, h)
+                    )
+                }
+                if (c.status == ChunkStatus.Downloading && doneFrac < 1f) {
+                    drawRect(
+                        color = colors.primary.copy(alpha = 0.16f),
+                        topLeft = Offset(x0 + cw * doneFrac, 0f),
+                        size = Size(cw * (1f - doneFrac), h)
+                    )
+                }
+                if (c.status == ChunkStatus.Waiting && doneFrac < 1f) {
+                    drawRect(
+                        color = colors.primary.copy(alpha = 0.12f),
+                        topLeft = Offset(x0 + cw * doneFrac, 0f),
+                        size = Size(cw * (1f - doneFrac), h)
+                    )
+                }
+                if (cw >= 3f) {
+                    drawLine(
+                        color = colors.surface.copy(alpha = 0.65f),
+                        start = Offset(x1, 0f),
+                        end = Offset(x1, h),
+                        strokeWidth = 1f
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun LegendItem(color: Color, label: String) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Box(Modifier.size(8.dp).clip(RoundedCornerShape(2.dp)).background(color))
+        Spacer(Modifier.width(4.dp))
+        Text(label, fontSize = 10.sp, color = geziColors.textTertiary)
+    }
+}
+
+@Composable
+private fun SegmentRow(c: ChunkUi, digits: Int) {
+    val colors = geziColors
+    val len = (c.end - c.start + 1).coerceAtLeast(1L)
+    val done = (c.position - c.start).coerceIn(0L, len)
+    val statusLabel = when (c.status) {
+        ChunkStatus.Completed -> "完成"
+        ChunkStatus.Downloading -> "下载中"
+        ChunkStatus.Error -> "失败重试"
+        ChunkStatus.Waiting -> "等待"
+    }
+    val statusColor = when (c.status) {
+        ChunkStatus.Completed -> colors.success
+        ChunkStatus.Downloading -> colors.primary
+        ChunkStatus.Error -> colors.danger
+        ChunkStatus.Waiting -> colors.textTertiary
+    }
+    Row(
+        Modifier.fillMaxWidth().padding(vertical = 3.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(
+            (c.index + 1).toString().padStart(digits, '0'),
+            fontFamily = FontFamily.Monospace,
+            fontSize = 10.5.sp,
+            color = colors.textTertiary,
+            modifier = Modifier.width((digits * 8 + 10).dp)
+        )
+        Column(Modifier.weight(1f).padding(end = 6.dp)) {
+            Text(
+                statusLabel,
+                fontSize = 11.sp,
+                color = statusColor,
+                fontWeight = if (c.status == ChunkStatus.Completed || c.status == ChunkStatus.Waiting) {
+                    FontWeight.Normal
+                } else {
+                    FontWeight.SemiBold
+                },
+                maxLines = 1
+            )
+            if (c.status == ChunkStatus.Error && c.error.isNotEmpty()) {
+                Text(
+                    c.error,
+                    fontSize = 9.5.sp,
+                    color = colors.danger.copy(alpha = 0.85f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+        Text(
+            "${chunkBytesText(done)} / ${chunkBytesText(len)}",
+            fontFamily = FontFamily.Monospace,
+            fontSize = 10.sp,
+            color = colors.textSecondary,
+            maxLines = 1
+        )
+    }
+}
+
+private fun chunkBytesText(v: Long): String = if (v <= 0L) "0 B" else formatSize(v)

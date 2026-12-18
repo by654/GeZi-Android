@@ -4,6 +4,17 @@ import com.gezi.downloader.core.PanKind
 
 enum class DownloadState { Pending, Running, Paused, Completed, Failed, Canceled }
 
+enum class ChunkStatus { Waiting, Downloading, Completed, Error }
+
+data class ChunkUi(
+    val index: Int,
+    val start: Long,
+    val end: Long,
+    val position: Long,
+    val status: ChunkStatus,
+    val error: String = ""
+)
+
 data class DownloadTask(
     val id: String,
     val name: String,
@@ -28,7 +39,8 @@ data class DownloadTask(
     val forceVerify: Boolean = false,
     val priority: Int = 0,
     val maxSpeedKB: Int = 0,
-    val relativeDir: String = ""
+    val relativeDir: String = "",
+    val segmentView: Boolean = false
 )
 
 data class DownloadProgress(
@@ -52,7 +64,8 @@ data class TaskStats(
     val verifyState: String = "",
     val speedHistory: List<Long> = emptyList(),
     val linkPoolSize: Int = 0,
-    val concurrencyCap: Int = 0
+    val concurrencyCap: Int = 0,
+    val chunks: List<ChunkUi> = emptyList()
 )
 
 data class TaskInfo(

@@ -69,6 +69,7 @@ fun SettingsScreen(vm: GeZiViewModel) {
     val customSearchUrl by vm.customSearchUrl.collectAsState()
     val browserDesktopUa by vm.browserDesktopUa.collectAsState()
     val wifiOnly by vm.wifiOnlyDownload.collectAsState()
+    val xunleiAutoRetry by vm.xunleiAutoRetry.collectAsState()
 
     var threadPan by remember { mutableStateOf<PanKind?>(null) }
     var showDirPicker by remember { mutableStateOf(false) }
@@ -98,7 +99,7 @@ fun SettingsScreen(vm: GeZiViewModel) {
             val q = searchQuery.trim()
             fun matches(vararg keys: String): Boolean =
                 q.isEmpty() || keys.any { it.contains(q, ignoreCase = true) }
-            val showNetwork = matches("网络", "并发", "连接", "线程", "限速", "代理", "下载", "wifi", "WiFi", "磁盘")
+            val showNetwork = matches("网络", "并发", "连接", "线程", "限速", "代理", "下载", "wifi", "WiFi", "磁盘", "迅雷", "重试", "直链")
             val showLinkPool = matches("链接池", "直链", "下载", "网络")
             val showPlayer = matches("播放", "播放器", "视频")
             val showRepair = matches("修复", "失败", "断点")
@@ -129,6 +130,8 @@ fun SettingsScreen(vm: GeZiViewModel) {
                         onProxy = vm::setUseSystemProxy,
                         wifiOnly = wifiOnly,
                         onWifiOnly = vm::setWifiOnlyDownload,
+                        xunleiAutoRetry = xunleiAutoRetry,
+                        onXunleiAutoRetry = vm::setXunleiAutoRetry,
                         panThreads = panThreads,
                         onPickPan = { threadPan = it },
                         onSetPan = vm::setPanThreads
@@ -312,6 +315,8 @@ private fun NetworkCard(
     onProxy: (Boolean) -> Unit,
     wifiOnly: Boolean,
     onWifiOnly: (Boolean) -> Unit,
+    xunleiAutoRetry: Boolean,
+    onXunleiAutoRetry: (Boolean) -> Unit,
     panThreads: Map<PanKind, Int>,
     onPickPan: (PanKind) -> Unit,
     onSetPan: (PanKind, Int) -> Unit
@@ -330,7 +335,7 @@ private fun NetworkCard(
 
         SettingsRow(
             label = "单文件并发连接数",
-            hint = "夸克 / UC / 阿里 / 迅雷 / GitHub 五个来源分别设置；点开弹窗逐个填数字（1 – $MAX_CHUNK_THREADS），避免并排输入互相挤。"
+            hint = "夸克 / UC / 阿里 / 迅雷 / GitHub / 直链 六个来源分别设置；点开弹窗逐个填数字（1 – $MAX_CHUNK_THREADS），直链线程数即直链任务与浏览器下载的并发分片数。"
         ) {
             SecondaryButton("分别设置", { showPanThreadsDialog = true })
         }
@@ -386,6 +391,13 @@ private fun NetworkCard(
             hint = "开启后只在 WiFi/以太网下下载；切到移动网络或断开 WiFi 会自动暂停任务，WiFi 恢复后自动继续。"
         ) {
             GeZiCheckBox(wifiOnly, onWifiOnly, "仅在 WiFi 下下载")
+        }
+
+        SettingsRow(
+            label = "迅雷链接自动重试",
+            hint = "开启后，迅雷任务失败会自动换链并重试直到下载完成（可随时暂停或取消）；关闭后恢复原逻辑，失败需手动点重试。"
+        ) {
+            GeZiCheckBox(xunleiAutoRetry, onXunleiAutoRetry, "迅雷任务失败自动重试")
         }
     }
 
@@ -510,7 +522,7 @@ private fun PanThreadsDialog(
     onDismiss: () -> Unit
 ) {
     val colors = geziColors
-    val kinds = remember { PanKind.entries.filter { it != PanKind.Direct && it != PanKind.Ftp && it != PanKind.Sftp } }
+    val kinds = remember { PanKind.entries.filter { it != PanKind.Ftp && it != PanKind.Sftp } }
     val texts = remember {
         mutableStateMapOf<PanKind, String>().apply {
             kinds.forEach { put(it, (values[it] ?: 32).toString()) }

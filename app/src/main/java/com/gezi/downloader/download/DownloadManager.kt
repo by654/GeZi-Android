@@ -68,6 +68,14 @@ private const val STALL_ROUNDS = 30
 
 private const val STALL_COOLDOWN_MS = 30_000L
 
+private const val CHUNK_ERROR_MIN_MS = 800L
+
+private const val SMALL_FILE_FAST_START_BYTES = 16L * 1024 * 1024
+
+private const val XUNLEI_RETRY_BASE_MS = 1_500L
+
+private const val XUNLEI_RETRY_MAX_MS = 15_000L
+
 private object SpeedReconnectGovernor {
     private const val WINDOW_MS = 10_000L
     private const val MAX_PER_WINDOW = 4
@@ -443,6 +451,15 @@ class DownloadManager(private val context: Context) {
         publish(force = true)
     }
 
+    fun setTaskSegmentView(id: String, enabled: Boolean) {
+        val r = runners.firstOrNull { it.spec.id == id } ?: return
+        if (r.spec.segmentView == enabled) return
+        r.spec = r.spec.copy(segmentView = enabled)
+        if (enabled) r.ensureCompletedChunks()
+        publish(force = true)
+        persist(force = true)
+    }
+
     fun pauseAllActive() {
         runners.filter { it.state == DownloadState.Running || it.state == DownloadState.Pending }
             .forEach { it.pause() }
@@ -503,6 +520,9 @@ class DownloadManager(private val context: Context) {
             val runner = Runner(task, targetFileOf(task).absolutePath)
             runner.downloaded = s.downloaded
             runner.applyRestoredStats(s)
+            if (s.chunks.isNotEmpty()) {
+                runner.restoreLiveChunks(s.chunks)
+            }
             when (s.state) {
                 DownloadState.Running, DownloadState.Pending -> {
                     runner.state = DownloadState.Pending
@@ -510,13 +530,20 @@ class DownloadManager(private val context: Context) {
                 }
                 DownloadState.Paused -> runner.state = DownloadState.Paused
                 DownloadState.Failed -> {
-                    runner.state = DownloadState.Failed
-                    runner.error = "上次运行未完成，可点继续"
+                    if (task.panKind == PanKind.Xunlei && settings.xunleiAutoRetry) {
+                        runner.state = DownloadState.Pending
+                        runner.error = ""
+                        resumed++
+                    } else {
+                        runner.state = DownloadState.Failed
+                        runner.error = "上次运行未完成，可点继续"
+                    }
                 }
                 DownloadState.Completed -> {
                     runner.state = DownloadState.Completed
                     runner.downloaded = if (s.task.size > 0) s.task.size else s.downloaded
                     runner.total = if (s.task.size > 0) s.task.size else runner.total
+                    runner.ensureCompletedChunks()
                 }
                 DownloadState.Canceled -> continue
             }
@@ -548,7 +575,10 @@ class DownloadManager(private val context: Context) {
                 verifyState = it.stats.verifyState,
                 healCount = it.stats.healCount,
                 retryCount = it.stats.retryCount,
-                speedHistory = it.stats.speedHistory
+                speedHistory = it.stats.speedHistory,
+                chunks = it.stats.chunks.map { c ->
+                    TaskStore.SavedChunk(c.start, c.end, c.position)
+                }
             )
         }
         monitorScope.launch { TaskStore.saveAll(snapshot) }
@@ -806,6 +836,8 @@ class DownloadManager(private val context: Context) {
 
         @Volatile private var currentHost: String = ""
 
+        @Volatile private var liveChunks: List<ResumeChunk> = emptyList()
+
         private val speedHistory = java.util.concurrent.ConcurrentLinkedQueue<Long>()
 
         @Volatile private var busyStreak = 0
@@ -813,6 +845,27 @@ class DownloadManager(private val context: Context) {
         private fun pushSpeedSample(v: Long) {
             speedHistory.add(v)
             while (speedHistory.size > 60) speedHistory.poll()
+        }
+
+        fun restoreLiveChunks(saved: List<TaskStore.SavedChunk>) {
+            liveChunks = saved.map { ResumeChunk(it.start, it.end, it.position) }
+        }
+
+        fun ensureCompletedChunks() {
+            if (state != DownloadState.Completed || liveChunks.isNotEmpty()) return
+            val size = when {
+                total > 0 -> total
+                spec.size > 0 -> spec.size
+                downloaded > 0 -> downloaded
+                else -> 0L
+            }
+            if (size <= 0) return
+            val list = ChunkSplitter.split(size, threadsFor(spec)).map {
+                ResumeChunk(it.start, it.end, it.end + 1)
+            }
+            liveChunks = list
+            chunkTotal = list.size
+            chunkDone.set(list.size.toLong())
         }
 
         fun applyRestoredStats(s: TaskStore.Snapshot) {
@@ -846,6 +899,25 @@ class DownloadManager(private val context: Context) {
             ) {
                 finishedAt = System.currentTimeMillis()
             }
+            val chunkViews = if (spec.segmentView && liveChunks.isNotEmpty()) {
+                val now = System.currentTimeMillis()
+                liveChunks.mapIndexed { idx, c ->
+                    val st = when {
+                        now < c.errorUntil -> ChunkStatus.Error
+                        c.position > c.end -> ChunkStatus.Completed
+                        c.active -> ChunkStatus.Downloading
+                        else -> ChunkStatus.Waiting
+                    }
+                    ChunkUi(
+                        index = idx,
+                        start = c.start,
+                        end = c.end,
+                        position = c.position,
+                        status = st,
+                        error = if (st == ChunkStatus.Error) c.lastError else ""
+                    )
+                }
+            } else emptyList()
             return TaskInfo(
                 task = spec.copy(url = url),
                 progress = DownloadProgress(downloaded, total, speed, state, error),
@@ -863,7 +935,8 @@ class DownloadManager(private val context: Context) {
                     verifyState = verifyState,
                     speedHistory = speedHistory.toList(),
                     linkPoolSize = linkPool.size,
-                    concurrencyCap = concurrencyCap
+                    concurrencyCap = concurrencyCap,
+                    chunks = chunkViews
                 )
             )
         }
@@ -1077,61 +1150,48 @@ class DownloadManager(private val context: Context) {
 
         private fun runEngine() {
             LogStore.i("Download", "开始下载：${spec.name}（${spec.panKind.name}，线程 ${threadsFor(spec)}）")
+            var autoRetryNo = 0
             try {
-                val targetFile = File(targetPath)
-                targetFile.parentFile?.mkdirs()
-
-                var sizeKnown = total > 0
-                var supportsRange = false
-                if (!sizeKnown || threadsFor(spec) > 1) {
-                    var probe = probeUrl(url, headers)
-                    var probeTry = 0
-                    while ((probe.status == 401 || probe.status == 403 || probe.status == 412) && probeTry < 3) {
-                        LogStore.w("Download", "探测返回 ${probe.status}，续期请求头并换链（第 ${probeTry + 1} 次）")
-                        if (probe.status == 401 || probe.status == 403) {
-                            spec.headerRefresher?.invoke()?.let { headers = it }
-                        }
-                        if (!healToNextLink()) break
-                        probeTry++
-                        Thread.sleep(1200L * probeTry)
-                        probe = probeUrl(url, headers)
-                    }
-                    if (probe.totalBytes > 0) {
-                        if (!sizeKnown) total = probe.totalBytes
-                        supportsRange = probe.supportsRange
-                    }
-                }
-                val known = total
-
-                if (known <= 0 || !supportsRange) {
-                    runStreamDownload(targetFile)
-                } else {
+                while (true) {
                     try {
-                        runChunkedDownload(targetFile, known)
-                    } catch (_: RangeUnsupportedException) {
-                        ResumeStore.clear(targetPath)
-                        try {
-                            targetFile.delete()
-                        } catch (_: Exception) {
+                        runEngineAttempt()
+                    } catch (e: Exception) {
+                        if (!cancelled.get() && !paused.get()) {
+                            state = DownloadState.Failed
+                            error = when {
+                                (e.message ?: "").contains("412") ->
+                                    "HTTP 412 · 网盘风控拦截（已自动换链仍失败，请降低并发或稍后重试）"
+                                else -> e.message ?: e.javaClass.simpleName
+                            }
+                            LogStore.e("Download", "任务失败：${spec.name} · $error")
                         }
-                        downloaded = 0
-                        runStreamDownload(targetFile)
                     }
-                }
-
-                if (state == DownloadState.Completed) verifyResult(targetFile)
-                if (state == DownloadState.Completed) finishTask(targetFile)
-            } catch (e: Exception) {
-                if (!cancelled.get() && !paused.get()) {
-                    state = DownloadState.Failed
-                    error = when {
-                        (e.message ?: "").contains("412") ->
-                            "HTTP 412 · 网盘风控拦截（已自动换链仍失败，请降低并发或稍后重试）"
-                        else -> e.message ?: e.javaClass.simpleName
+                    if (state != DownloadState.Failed || cancelled.get() || paused.get()) break
+                    if (spec.panKind != PanKind.Xunlei || !settings.xunleiAutoRetry) break
+                    autoRetryNo++
+                    val delayMs = minOf(XUNLEI_RETRY_BASE_MS * autoRetryNo, XUNLEI_RETRY_MAX_MS)
+                    LogStore.w("Download", "迅雷任务失败，${delayMs}ms 后自动重试（第 $autoRetryNo 次）：${spec.name} · $error")
+                    state = DownloadState.Running
+                    error = "迅雷任务自动重试中（第 $autoRetryNo 次，${delayMs / 1000} 秒后）…"
+                    speed = 0
+                    publish(force = true)
+                    if (!waitAutoRetry(delayMs)) {
+                        when {
+                            cancelled.get() -> state = DownloadState.Canceled
+                            paused.get() -> state = DownloadState.Paused
+                            else -> {
+                                state = DownloadState.Failed
+                                error = "已关闭迅雷自动重试"
+                            }
+                        }
+                        break
                     }
-                    LogStore.e("Download", "任务失败：${spec.name} · $error")
+                    refreshBeforeAutoRetry()
+                    error = "迅雷任务自动重试（第 $autoRetryNo 次）…"
+                    publish(force = true)
                 }
             } finally {
+                if (state == DownloadState.Running) state = DownloadState.Failed
                 runningFlag.set(false)
                 if (state == DownloadState.Completed) {
                     LogStore.i("Download", "任务完成：${spec.name} ${downloaded / 1024}KB → $targetPath")
@@ -1141,6 +1201,77 @@ class DownloadManager(private val context: Context) {
                 }
                 publish(force = true)
             }
+        }
+
+        private fun waitAutoRetry(totalMs: Long): Boolean {
+            val deadline = System.currentTimeMillis() + totalMs
+            while (System.currentTimeMillis() < deadline) {
+                if (cancelled.get() || paused.get()) return false
+                if (spec.panKind != PanKind.Xunlei || !settings.xunleiAutoRetry) return false
+                val left = deadline - System.currentTimeMillis()
+                if (left <= 0) break
+                try {
+                    Thread.sleep(minOf(left, 250L))
+                } catch (_: InterruptedException) {
+                    Thread.currentThread().interrupt()
+                    return false
+                }
+            }
+            return !cancelled.get() && !paused.get() && settings.xunleiAutoRetry
+        }
+
+        private fun refreshBeforeAutoRetry() {
+            spec.headerRefresher?.invoke()?.let { headers = it }
+            refreshUsed = 0
+            healToNextLink(force = true)
+        }
+
+        private fun runEngineAttempt() {
+            val targetFile = File(targetPath)
+            targetFile.parentFile?.mkdirs()
+
+            var sizeKnown = total > 0
+            var supportsRange = false
+            if (!sizeKnown || threadsFor(spec) > 1) {
+                var probe = probeUrl(url, headers)
+                var probeTry = 0
+                while ((probe.status == 401 || probe.status == 403 || probe.status == 412) && probeTry < 3) {
+                    LogStore.w("Download", "探测返回 ${probe.status}，续期请求头并换链（第 ${probeTry + 1} 次）")
+                    if (probe.status == 401 || probe.status == 403) {
+                        spec.headerRefresher?.invoke()?.let { headers = it }
+                    }
+                    if (!healToNextLink()) break
+                    probeTry++
+                    Thread.sleep(1200L * probeTry)
+                    probe = probeUrl(url, headers)
+                }
+                if (probe.totalBytes > 0) {
+                    if (!sizeKnown) total = probe.totalBytes
+                    supportsRange = probe.supportsRange
+                }
+            }
+            val known = total
+
+            if (known <= 0 || !supportsRange) {
+                liveChunks = emptyList()
+                runStreamDownload(targetFile)
+            } else {
+                try {
+                    runChunkedDownload(targetFile, known)
+                } catch (_: RangeUnsupportedException) {
+                    ResumeStore.clear(targetPath)
+                    try {
+                        targetFile.delete()
+                    } catch (_: Exception) {
+                    }
+                    downloaded = 0
+                    liveChunks = emptyList()
+                    runStreamDownload(targetFile)
+                }
+            }
+
+            if (state == DownloadState.Completed) verifyResult(targetFile)
+            if (state == DownloadState.Completed) finishTask(targetFile)
         }
 
         private fun finishTask(file: File) {
@@ -1371,6 +1502,9 @@ class DownloadManager(private val context: Context) {
 
         private fun runStreamDownload(targetFile: File) {
             val tmp = File(targetFile.path + ".part")
+            downloaded = 0
+            liveChunks = emptyList()
+            var streamChunk: ResumeChunk? = null
             try {
                 var attempt = 0
                 var call: okhttp3.Call
@@ -1393,6 +1527,11 @@ class DownloadManager(private val context: Context) {
                 resp.use { response ->
                     val len = response.body?.contentLength() ?: -1
                     if (len > 0) total = len
+                    val visualTotal = if (len > 0) len else total
+                    if (visualTotal > 0) {
+                        streamChunk = ResumeChunk(0, visualTotal - 1, 0).apply { active = true }
+                        liveChunks = listOf(streamChunk!!)
+                    }
                     val input = response.body?.byteStream() ?: throw java.io.IOException("响应为空")
                     var lastBytes = 0L
                     var lastTick = System.currentTimeMillis()
@@ -1409,6 +1548,7 @@ class DownloadManager(private val context: Context) {
                             val allowed = taskLimited(limiter.acquire(n))
                             out.write(buffer, 0, allowed)
                             downloaded += allowed
+                            streamChunk?.position = downloaded
                             speedBytes.addAndGet(allowed.toLong())
                             val now = System.currentTimeMillis()
                             if (now - lastTick >= 1000) {
@@ -1444,6 +1584,13 @@ class DownloadManager(private val context: Context) {
                     state = DownloadState.Failed
                     error = e.message ?: e.javaClass.simpleName
                 }
+            } finally {
+                streamChunk?.position = downloaded
+                streamChunk?.active = false
+                if (state == DownloadState.Failed && streamChunk != null) {
+                    streamChunk!!.errorUntil = System.currentTimeMillis() + CHUNK_ERROR_MIN_MS
+                    streamChunk!!.lastError = error
+                }
             }
         }
 
@@ -1467,6 +1614,7 @@ class DownloadManager(private val context: Context) {
                 downloaded = chunks.sumOf { it.position - it.start }
                 chunkTotal = chunks.size
                 chunkDone.set(chunks.count { it.position > it.end }.toLong())
+                liveChunks = chunks
                 if (startedAt == 0L) {
                     startedAt = System.currentTimeMillis()
                     bytesAtStart = downloaded
@@ -1489,8 +1637,14 @@ class DownloadManager(private val context: Context) {
                 val gate = SlowStartGate(max(1, min(effThreads, chunks.size)))
                 activeGate = gate
                 gate.capTo(globalCap)
-
                 val workerCount = max(1, min(effThreads, chunks.size))
+                if (known <= SMALL_FILE_FAST_START_BYTES && chunks.size > 1) {
+                    gate.openAll()
+                    LogStore.i(
+                        "Download",
+                        "小文件快速启动：${chunks.size} 个分片立即并发（阈值 ${SMALL_FILE_FAST_START_BYTES / 1024 / 1024}MB）"
+                    )
+                }
                 LogStore.i(
                     "Download",
                     "并发预算：effThreads=$effThreads，worker=$workerCount，片=${chunks.size}，" +
@@ -1601,7 +1755,10 @@ class DownloadManager(private val context: Context) {
                     endgameNow = inFlight <= 2
                     if (now < known && queue.size <= 2) {
                         val tails = splitTail(queue, workerCount)
-                        if (tails.isNotEmpty()) chunks = chunks + tails
+                        if (tails.isNotEmpty()) {
+                            chunks = chunks + tails
+                            liveChunks = chunks
+                        }
                     }
 
                     if (ticks % 5 == 0 && now < known) {
@@ -1712,11 +1869,19 @@ class DownloadManager(private val context: Context) {
             }
         }
 
+        private fun markChunkError(chunk: ResumeChunk, message: String) {
+            chunk.lastError = message
+            chunk.errorUntil = maxOf(chunk.errorUntil, System.currentTimeMillis() + CHUNK_ERROR_MIN_MS)
+            chunk.attempts += 1
+        }
+
         private fun downloadChunk(channel: FileChannel, chunk: ResumeChunk, speedBytes: AtomicLong) {
             var attempt = 0
             var rangeUnsupportedHits = 0
             var zeroProgress = 0
             val watch = ChunkWatch()
+            chunk.active = false
+            chunk.lastError = ""
             try {
                 while (true) {
                     if (cancelled.get() || paused.get()) return
@@ -1731,6 +1896,7 @@ class DownloadManager(private val context: Context) {
                     if (!connectionLimiter.acquire { cancelled.get() || paused.get() }) return
                     activeChunks.incrementAndGet()
                     activeChunkMap[chunk.start] = chunk
+                    chunk.active = true
                     try {
                         call = httpClient.newCall(
                             buildRequest(reqUrl, headers, chunk.position, chunk.end)
@@ -1752,6 +1918,7 @@ class DownloadManager(private val context: Context) {
                                     )
                                 }
                                 200 -> {
+                                    markChunkError(chunk, "HTTP 200（Range 被忽略）")
                                     val now = System.currentTimeMillis()
                                     val prev = lastRangeHealAt.get()
                                     if (now - prev >= 1_000L &&
@@ -1802,6 +1969,13 @@ class DownloadManager(private val context: Context) {
                         retryCount.incrementAndGet()
                         val authExpired = status == 401 || status == 403 || status == 412
                         val serverBusy = status == 502 || status == 503 || status == 504 || status == 429
+                        markChunkError(
+                            chunk,
+                            when {
+                                status > 0 -> "HTTP $status"
+                                else -> e.message ?: e.javaClass.simpleName
+                            }
+                        )
                         if (authExpired) {
                             if (status == 401 || status == 403) {
                                 spec.headerRefresher?.invoke()?.let { headers = it }
@@ -1828,6 +2002,7 @@ class DownloadManager(private val context: Context) {
                     } finally {
                         activeChunkMap.remove(chunk.start)
                         activeChunks.decrementAndGet()
+                        chunk.active = false
                         connectionLimiter.release()
                         call?.let { activeCalls.remove(it) }
                     }
@@ -1839,6 +2014,7 @@ class DownloadManager(private val context: Context) {
                     } else {
                         zeroProgress++
                         attempt++
+                        markChunkError(chunk, "无进展")
                         if (zeroProgress >= STALL_ROUNDS) {
                             zeroProgress = 0
                             attempt = 0
@@ -1852,6 +2028,7 @@ class DownloadManager(private val context: Context) {
                     }
                 }
             } finally {
+                chunk.active = false
                 chunkBps.remove(chunk.start)
                 activeChunkMap.remove(chunk.start)
                 if (chunk.position > chunk.end) chunkDone.incrementAndGet()

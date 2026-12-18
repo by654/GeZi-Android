@@ -182,6 +182,10 @@ class SettingsStore(context: Context) {
         get() = prefs.getBoolean("relock_on_background", false)
         set(v) = prefs.edit().putBoolean("relock_on_background", v).apply()
 
+    var xunleiAutoRetry: Boolean
+        get() = prefs.getBoolean("xunlei_auto_retry", true)
+        set(v) = prefs.edit().putBoolean("xunlei_auto_retry", v).apply()
+
     fun exportJson(): String {
         val obj = org.json.JSONObject()
         prefs.all.forEach { (k, v) ->
@@ -292,12 +296,17 @@ class SettingsStore(context: Context) {
         get() = prefs.getInt("github_threads_v2", 16)
         set(v) = prefs.edit().putInt("github_threads_v2", v.coerceIn(1, MAX_CHUNK_THREADS)).apply()
 
+    var directThreads: Int
+        get() = prefs.getInt("direct_threads_v2", 32).coerceIn(1, MAX_CHUNK_THREADS)
+        set(v) = prefs.edit().putInt("direct_threads_v2", v.coerceIn(1, MAX_CHUNK_THREADS)).apply()
+
     fun threadsOf(kindName: String): Int = when (kindName) {
         "Quark" -> quarkThreads
         "Uc" -> ucThreads
         "Aliyun" -> aliyunThreads
         "Xunlei" -> xunleiThreads
         "GitHub" -> githubThreads
+        "Direct" -> directThreads
         else -> 32
     }
 
@@ -309,6 +318,7 @@ class SettingsStore(context: Context) {
             "Aliyun" -> aliyunThreads = v
             "Xunlei" -> xunleiThreads = v
             "GitHub" -> githubThreads = v
+            "Direct" -> directThreads = v
         }
     }
 }

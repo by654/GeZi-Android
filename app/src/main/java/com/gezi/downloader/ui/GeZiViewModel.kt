@@ -236,6 +236,9 @@ class GeZiViewModel(app: Application) : AndroidViewModel(app) {
     private val _relockOnBackground = MutableStateFlow(settingsStore.relockOnBackground)
     val relockOnBackground: StateFlow<Boolean> = _relockOnBackground
 
+    private val _xunleiAutoRetry = MutableStateFlow(settingsStore.xunleiAutoRetry)
+    val xunleiAutoRetry: StateFlow<Boolean> = _xunleiAutoRetry
+
     private val _subscribed = MutableStateFlow(settingsStore.subscribedList())
     val subscribed: StateFlow<List<String>> = _subscribed
 
@@ -1649,6 +1652,16 @@ class GeZiViewModel(app: Application) : AndroidViewModel(app) {
         _message.value = if (value) "已开启：切到后台后需重新解锁" else "已关闭：切到后台后不再重新解锁"
     }
 
+    fun setXunleiAutoRetry(value: Boolean) {
+        _xunleiAutoRetry.value = value
+        settingsStore.xunleiAutoRetry = value
+        _message.value = if (value) "已开启：迅雷任务失败后自动重试直到完成" else "已关闭：迅雷任务失败后保持原逻辑"
+    }
+
+    fun setTaskSegmentView(id: String, enabled: Boolean) {
+        downloadManager.setTaskSegmentView(id, enabled)
+    }
+
     fun setAppPin(pin: String) {
         val p = pin.filter { it.isDigit() }.take(6)
         if (p.isNotEmpty() && p.length < 4) {
@@ -1857,6 +1870,7 @@ class GeZiViewModel(app: Application) : AndroidViewModel(app) {
         _browserDesktopUa.value = settingsStore.browserDesktopUa
         _wifiOnlyDownload.value = settingsStore.wifiOnlyDownload
         _relockOnBackground.value = settingsStore.relockOnBackground
+        _xunleiAutoRetry.value = settingsStore.xunleiAutoRetry
         _subscribed.value = settingsStore.subscribedList()
         _clipboardAutoParse.value = settingsStore.clipboardAutoParse
         _backgroundDownload.value = settingsStore.backgroundDownload

@@ -3,7 +3,14 @@ package com.gezi.downloader.download
 import android.util.Base64
 import java.io.File
 
-data class ResumeChunk(val start: Long, var end: Long, var position: Long)
+class ResumeChunk(val start: Long, end: Long, position: Long) {
+    @Volatile var end: Long = end
+    @Volatile var position: Long = position
+    @Volatile var active: Boolean = false
+    @Volatile var errorUntil: Long = 0L
+    @Volatile var lastError: String = ""
+    @Volatile var attempts: Int = 0
+}
 
 data class ResumeState(
     var totalBytes: Long = 0,
