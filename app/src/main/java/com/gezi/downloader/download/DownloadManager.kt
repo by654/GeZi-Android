@@ -1110,7 +1110,14 @@ class DownloadManager(private val context: Context) {
             paused.set(false)
             cancelled.set(false)
             error = ""
-            LogStore.i("Download", "任务恢复：${spec.name}")
+            if (!spec.resumable) {
+                downloaded = 0
+                speed = 0
+                liveChunks = emptyList()
+                LogStore.i("Download", "任务恢复（不支持断点续传，从 0 重新下载）：${spec.name}")
+            } else {
+                LogStore.i("Download", "任务恢复：${spec.name}")
+            }
             Thread({
                 val deadline = System.currentTimeMillis() + 3_000L
                 while (runningFlag.get() && System.currentTimeMillis() < deadline) {
@@ -1136,8 +1143,27 @@ class DownloadManager(private val context: Context) {
             paused.set(false)
             if (state != DownloadState.Completed) state = DownloadState.Canceled
             closeRemoteInputAsync()
+            cleanupTempAsync()
             applyGlobalCap(1)
             rebalanceConnections()
+        }
+
+        private fun cleanupTempAsync() {
+            if (spec.resumable) return
+            Thread({
+                try {
+                    Thread.sleep(150)
+                } catch (_: InterruptedException) {
+                }
+                try {
+                    File(targetPath + ".part").delete()
+                } catch (_: Exception) {
+                }
+            }, "gezi-tmp-${spec.id.take(6)}").start()
+        }
+
+        private fun setResumable(value: Boolean) {
+            if (spec.resumable != value) spec = spec.copy(resumable = value)
         }
 
         private fun closeRemoteInputAsync() {
@@ -1232,33 +1258,41 @@ class DownloadManager(private val context: Context) {
 
             var sizeKnown = total > 0
             var supportsRange = false
-            if (!sizeKnown || threadsFor(spec) > 1) {
-                var probe = probeUrl(url, headers)
-                var probeTry = 0
-                while ((probe.status == 401 || probe.status == 403 || probe.status == 412) && probeTry < 3) {
-                    LogStore.w("Download", "探测返回 ${probe.status}，续期请求头并换链（第 ${probeTry + 1} 次）")
-                    if (probe.status == 401 || probe.status == 403) {
-                        spec.headerRefresher?.invoke()?.let { headers = it }
-                    }
-                    if (!healToNextLink()) break
-                    probeTry++
-                    Thread.sleep(1200L * probeTry)
-                    probe = probeUrl(url, headers)
+            var probe = probeUrl(url, headers)
+            var probeTry = 0
+            while ((probe.status == 401 || probe.status == 403 || probe.status == 412) && probeTry < 3) {
+                LogStore.w("Download", "探测返回 ${probe.status}，续期请求头并换链（第 ${probeTry + 1} 次）")
+                if (probe.status == 401 || probe.status == 403) {
+                    spec.headerRefresher?.invoke()?.let { headers = it }
                 }
-                if (probe.totalBytes > 0) {
-                    if (!sizeKnown) total = probe.totalBytes
-                    supportsRange = probe.supportsRange
-                }
+                if (!healToNextLink()) break
+                probeTry++
+                Thread.sleep(1200L * probeTry)
+                probe = probeUrl(url, headers)
             }
+            supportsRange = probe.supportsRange
+            if (probe.totalBytes > 0 && !sizeKnown) total = probe.totalBytes
             val known = total
 
             if (known <= 0 || !supportsRange) {
+                if (!sizeKnown && probe.totalBytes > 0) {
+                    total = probe.totalBytes
+                    sizeKnown = true
+                }
+                setResumable(false)
+                LogStore.i(
+                    "Download",
+                    "检测到不支持断点续传：${spec.name}（HTTP ${probe.status}，Range=${if (supportsRange) "支持" else "不支持"}），改用单连接从头下载"
+                )
                 liveChunks = emptyList()
                 runStreamDownload(targetFile)
             } else {
+                setResumable(true)
                 try {
                     runChunkedDownload(targetFile, known)
                 } catch (_: RangeUnsupportedException) {
+                    setResumable(false)
+                    LogStore.w("Download", "分段被服务器拒绝，回退单连接从头下载：${spec.name}")
                     ResumeStore.clear(targetPath)
                     try {
                         targetFile.delete()
@@ -1590,6 +1624,12 @@ class DownloadManager(private val context: Context) {
                 if (state == DownloadState.Failed && streamChunk != null) {
                     streamChunk!!.errorUntil = System.currentTimeMillis() + CHUNK_ERROR_MIN_MS
                     streamChunk!!.lastError = error
+                }
+                if (state != DownloadState.Completed) {
+                    try {
+                        tmp.delete()
+                    } catch (_: Exception) {
+                    }
                 }
             }
         }

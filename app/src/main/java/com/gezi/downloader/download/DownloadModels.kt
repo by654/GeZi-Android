@@ -40,7 +40,8 @@ data class DownloadTask(
     val priority: Int = 0,
     val maxSpeedKB: Int = 0,
     val relativeDir: String = "",
-    val segmentView: Boolean = false
+    val segmentView: Boolean = false,
+    val resumable: Boolean = true
 )
 
 data class DownloadProgress(

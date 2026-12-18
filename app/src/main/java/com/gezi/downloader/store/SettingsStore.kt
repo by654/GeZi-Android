@@ -186,6 +186,10 @@ class SettingsStore(context: Context) {
         get() = prefs.getBoolean("xunlei_auto_retry", true)
         set(v) = prefs.edit().putBoolean("xunlei_auto_retry", v).apply()
 
+    var taskSortMode: Int
+        get() = prefs.getInt("task_sort_mode", 0).coerceIn(0, 4)
+        set(v) = prefs.edit().putInt("task_sort_mode", v.coerceIn(0, 4)).apply()
+
     fun exportJson(): String {
         val obj = org.json.JSONObject()
         prefs.all.forEach { (k, v) ->

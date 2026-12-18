@@ -19,6 +19,7 @@ import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Sort
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
@@ -65,8 +66,10 @@ import com.gezi.downloader.ui.theme.geziColors
 fun TasksScreen(vm: GeZiViewModel) {
     val colors = geziColors
     val tasks by vm.downloads.collectAsState()
+    val sortMode by vm.taskSortMode.collectAsState()
     var filter by remember { mutableStateOf(0) }
     var expandedId by remember { mutableStateOf<String?>(null) }
+    var showSortMenu by remember { mutableStateOf(false) }
     var showBatchMenu by remember { mutableStateOf(false) }
     var compact by remember { mutableStateOf(false) }
     var selecting by remember { mutableStateOf(false) }
@@ -74,8 +77,8 @@ fun TasksScreen(vm: GeZiViewModel) {
     val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
 
-    val visible = remember(tasks, filter) {
-        when (filter) {
+    val visible = remember(tasks, filter, sortMode) {
+        val filtered = when (filter) {
             1 -> tasks.filter {
                 it.progress.state == DownloadState.Running || it.progress.state == DownloadState.Pending
             }
@@ -83,6 +86,13 @@ fun TasksScreen(vm: GeZiViewModel) {
                 it.progress.state == DownloadState.Failed || it.progress.state == DownloadState.Canceled
             }
             else -> tasks
+        }
+        when (sortMode) {
+            1 -> filtered
+            2 -> filtered.sortedBy { it.task.name.lowercase() }
+            3 -> filtered.sortedByDescending { it.task.name.lowercase() }
+            4 -> filtered.reversed().sortedBy { taskStateRank(it.progress.state) }
+            else -> filtered.reversed()
         }
     }
 
@@ -95,16 +105,42 @@ fun TasksScreen(vm: GeZiViewModel) {
     }
 
     Column(Modifier.fillMaxSize().padding(GeZiDimen.pagePadding)) {
-        PageTitle("任务")
-        Row(Modifier.padding(top = 3.dp), verticalAlignment = Alignment.CenterVertically) {
-            TertiaryText("共 ${tasks.size} 个任务，其中 $running 个进行中")
-            if (totalConns > 0) {
-                Spacer(Modifier.width(8.dp))
-                MonoText("· $totalConns 条连接", color = colors.textTertiary, size = 11)
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Top) {
+            Column(Modifier.weight(1f)) {
+                PageTitle("任务")
+                Row(Modifier.padding(top = 3.dp), verticalAlignment = Alignment.CenterVertically) {
+                    TertiaryText("共 ${tasks.size} 个任务，其中 $running 个进行中")
+                    if (totalConns > 0) {
+                        Spacer(Modifier.width(8.dp))
+                        MonoText("· $totalConns 条连接", color = colors.textTertiary, size = 11)
+                    }
+                    if (totalSpeed > 0) {
+                        Spacer(Modifier.width(8.dp))
+                        MonoText("· ${formatSpeed(totalSpeed)}", color = colors.success, size = 11)
+                    }
+                }
             }
-            if (totalSpeed > 0) {
-                Spacer(Modifier.width(8.dp))
-                MonoText("· ${formatSpeed(totalSpeed)}", color = colors.success, size = 11)
+            Box {
+                IconActionButton(
+                    Icons.Filled.Sort,
+                    { showSortMenu = true },
+                    contentDescription = "排序方式"
+                )
+                DropdownMenu(
+                    expanded = showSortMenu,
+                    onDismissRequest = { showSortMenu = false }
+                ) {
+                    MenuSectionLabel("任务排序")
+                    TASK_SORT_OPTIONS.forEach { (mode, label) ->
+                        DropdownMenuItem(
+                            text = { Text(if (sortMode == mode) "✓ $label" else label) },
+                            onClick = {
+                                showSortMenu = false
+                                vm.setTaskSortMode(mode)
+                            }
+                        )
+                    }
+                }
             }
         }
         Spacer(Modifier.height(16.dp))
@@ -414,6 +450,24 @@ private fun TaskCard(
             MonoText("${(fraction * 100).toInt()}%", size = 11)
         }
 
+        if (!info.task.resumable) {
+            Spacer(Modifier.height(6.dp))
+            Box(
+                Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(GeZiDimen.badgeRadius))
+                    .background(colors.warningLight)
+                    .padding(horizontal = 10.dp, vertical = 7.dp)
+            ) {
+                Text(
+                    "此链接不支持断点续传：采用单连接从头下载，暂停后继续、失败重试或重启应用都会从 0 重新下载。",
+                    fontSize = 10.5.sp,
+                    color = colors.warning,
+                    maxLines = 2
+                )
+            }
+        }
+
         if (state == DownloadState.Failed && p.error.isNotEmpty()) {
             Spacer(Modifier.height(6.dp))
             Box(
@@ -528,6 +582,9 @@ private fun TaskDetail(info: TaskInfo) {
                 st.verifyState,
                 if (st.verifyState.startsWith("失败")) colors.danger else colors.success
             )
+        }
+        if (!info.task.resumable) {
+            DetailRow("续传", "不支持 · 单连接从头下载", colors.warning)
         }
         DetailRow("来源", if (info.task.fromShare) "分享链接" else "我的网盘")
         if (info.filePath.isNotEmpty()) DetailRow("保存到", info.filePath)
@@ -826,3 +883,20 @@ private fun SegmentRow(c: ChunkUi, digits: Int) {
 }
 
 private fun chunkBytesText(v: Long): String = if (v <= 0L) "0 B" else formatSize(v)
+
+private val TASK_SORT_OPTIONS = listOf(
+    0 to "最新在前",
+    1 to "最旧在前",
+    2 to "名称 A → Z",
+    3 to "名称 Z → A",
+    4 to "状态优先（进行中在前）"
+)
+
+private fun taskStateRank(state: DownloadState): Int = when (state) {
+    DownloadState.Running -> 0
+    DownloadState.Pending -> 1
+    DownloadState.Paused -> 2
+    DownloadState.Failed -> 3
+    DownloadState.Canceled -> 4
+    DownloadState.Completed -> 5
+}

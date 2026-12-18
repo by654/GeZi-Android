@@ -68,6 +68,7 @@ object TaskStore {
                         .put("maxSpeedKB", t.maxSpeedKB)
                         .put("relativeDir", t.relativeDir)
                         .put("segmentView", t.segmentView)
+                        .put("resumable", t.resumable)
                         .put("state", s.state.name)
                         .put("downloaded", s.downloaded)
                         .put("savedPath", s.savedPath)
@@ -137,7 +138,8 @@ object TaskStore {
                     priority = o.optInt("priority", 0),
                     maxSpeedKB = o.optInt("maxSpeedKB", 0),
                     relativeDir = o.optString("relativeDir"),
-                    segmentView = o.optBoolean("segmentView", false)
+                    segmentView = o.optBoolean("segmentView", false),
+                    resumable = o.optBoolean("resumable", true)
                 )
                 val state = runCatching { DownloadState.valueOf(o.optString("state", "Paused")) }
                     .getOrDefault(DownloadState.Paused)

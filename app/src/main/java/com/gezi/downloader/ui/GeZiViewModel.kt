@@ -239,6 +239,9 @@ class GeZiViewModel(app: Application) : AndroidViewModel(app) {
     private val _xunleiAutoRetry = MutableStateFlow(settingsStore.xunleiAutoRetry)
     val xunleiAutoRetry: StateFlow<Boolean> = _xunleiAutoRetry
 
+    private val _taskSortMode = MutableStateFlow(settingsStore.taskSortMode)
+    val taskSortMode: StateFlow<Int> = _taskSortMode
+
     private val _subscribed = MutableStateFlow(settingsStore.subscribedList())
     val subscribed: StateFlow<List<String>> = _subscribed
 
@@ -1182,9 +1185,25 @@ class GeZiViewModel(app: Application) : AndroidViewModel(app) {
 
 
     fun pauseDownload(id: String) = downloadManager.pause(id)
-    fun resumeDownload(id: String) = downloadManager.resume(id)
+
+    fun resumeDownload(id: String) {
+        val info = downloads.value.firstOrNull { it.task.id == id }
+        if (info != null && !info.task.resumable &&
+            (info.progress.state == DownloadState.Paused || info.progress.state == DownloadState.Failed)
+        ) {
+            _message.value = "该链接不支持断点续传，将从 0 重新下载"
+        }
+        downloadManager.resume(id)
+    }
+
     fun cancelDownload(id: String) = downloadManager.cancel(id)
     fun removeDownload(id: String) = downloadManager.remove(id)
+
+    fun setTaskSortMode(mode: Int) {
+        val v = mode.coerceIn(0, 4)
+        _taskSortMode.value = v
+        settingsStore.taskSortMode = v
+    }
 
     fun batchPauseTasks(ids: Set<String>) {
         if (ids.isEmpty()) {
@@ -1210,14 +1229,21 @@ class GeZiViewModel(app: Application) : AndroidViewModel(app) {
         }
         val map = downloads.value.associateBy { it.task.id }
         var n = 0
+        var restartFromZero = 0
         ids.forEach { id ->
-            val st = map[id]?.progress?.state
+            val info = map[id]
+            val st = info?.progress?.state
             if (st == DownloadState.Paused || st == DownloadState.Failed) {
+                if (info != null && !info.task.resumable) restartFromZero++
                 downloadManager.resume(id)
                 n++
             }
         }
-        _message.value = if (n > 0) "已继续 $n 个任务" else "选中的任务没有可继续的"
+        _message.value = when {
+            n <= 0 -> "选中的任务没有可继续的"
+            restartFromZero > 0 -> "已继续 $n 个任务（$restartFromZero 个不支持续传，从头下载）"
+            else -> "已继续 $n 个任务"
+        }
     }
 
     fun batchRetryTasks(ids: Set<String>) {
@@ -1871,6 +1897,7 @@ class GeZiViewModel(app: Application) : AndroidViewModel(app) {
         _wifiOnlyDownload.value = settingsStore.wifiOnlyDownload
         _relockOnBackground.value = settingsStore.relockOnBackground
         _xunleiAutoRetry.value = settingsStore.xunleiAutoRetry
+        _taskSortMode.value = settingsStore.taskSortMode
         _subscribed.value = settingsStore.subscribedList()
         _clipboardAutoParse.value = settingsStore.clipboardAutoParse
         _backgroundDownload.value = settingsStore.backgroundDownload
