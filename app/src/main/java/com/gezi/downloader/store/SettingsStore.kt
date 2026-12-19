@@ -194,6 +194,26 @@ class SettingsStore(context: Context) {
         get() = prefs.getInt("size_base", 0).coerceIn(0, 2)
         set(v) = prefs.edit().putInt("size_base", v.coerceIn(0, 2)).apply()
 
+    var onboardingVersion: Int
+        get() = prefs.getInt("onboarding_version", 0)
+        set(v) = prefs.edit().putInt("onboarding_version", v).apply()
+
+    var updateNotice: Boolean
+        get() = prefs.getBoolean("update_notice", true)
+        set(v) = prefs.edit().putBoolean("update_notice", v).apply()
+
+    var autoResumeOnLaunch: Boolean
+        get() = prefs.getBoolean("auto_resume_on_launch", true)
+        set(v) = prefs.edit().putBoolean("auto_resume_on_launch", v).apply()
+
+    var classifyCategories: String
+        get() = prefs.getString("classify_categories", "视频,音频,图片,文档,安装包,压缩包")
+            ?: "视频,音频,图片,文档,安装包,压缩包"
+        set(v) = prefs.edit().putString("classify_categories", v).apply()
+
+    fun classifyCategorySet(): Set<String> =
+        classifyCategories.split(',').map { it.trim() }.filter { it.isNotEmpty() }.toSet()
+
     var clipPromptEnabled: Boolean
         get() = prefs.getBoolean("clip_prompt_enabled", true)
         set(v) = prefs.edit().putBoolean("clip_prompt_enabled", v).apply()

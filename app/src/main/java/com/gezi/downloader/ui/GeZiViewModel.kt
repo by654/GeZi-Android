@@ -285,6 +285,37 @@ class GeZiViewModel(app: Application) : AndroidViewModel(app) {
     private val _browserScrolling = MutableStateFlow(false)
     val browserScrolling: StateFlow<Boolean> = _browserScrolling
 
+    private val _onboardingVisible = MutableStateFlow(settingsStore.onboardingVersion < 1)
+    val onboardingVisible: StateFlow<Boolean> = _onboardingVisible
+
+    private val _autoResumeOnLaunch = MutableStateFlow(settingsStore.autoResumeOnLaunch)
+    val autoResumeOnLaunch: StateFlow<Boolean> = _autoResumeOnLaunch
+
+    fun setAutoResumeOnLaunch(value: Boolean) {
+        _autoResumeOnLaunch.value = value
+        settingsStore.autoResumeOnLaunch = value
+        _message.value = if (value) "已开启：进入软件时自动继续未下完的任务" else "已关闭：进入软件时未完成任务保持暂停"
+        LogStore.i("Setting", "启动时自动继续未完成任务：${if (value) "开" else "关"}")
+    }
+
+    fun replayOnboarding() {
+        _onboardingVisible.value = true
+    }
+
+    fun completeOnboarding() {
+        settingsStore.onboardingVersion = 1
+        _onboardingVisible.value = false
+    }
+
+    fun afterDataRestore() {
+        reloadAllSettings()
+        _accounts.value = accountStore.all()
+        _history.value = historyStore.history()
+        _favorites.value = historyStore.favorites()
+        downloadManager.refreshConnectionLimit()
+        LogStore.i("Backup", "引导页恢复数据完成，已刷新全部状态")
+    }
+
     private val _subscribed = MutableStateFlow(settingsStore.subscribedList())
     val subscribed: StateFlow<List<String>> = _subscribed
 
@@ -1804,6 +1835,8 @@ class GeZiViewModel(app: Application) : AndroidViewModel(app) {
         _globalConnectionLimit.value = v
         settingsStore.globalConnectionLimit = v
         downloadManager.refreshConnectionLimit()
+        val safe = ConcurrencyBudget.globalCap(v)
+        _message.value = if (safe < v) "全局连接上限 $v 路；设备内存预算自动限制为 $safe 路" else "全局连接上限 $v 路"
     }
 
     fun setUiSound(value: Boolean) {
@@ -2255,6 +2288,7 @@ class GeZiViewModel(app: Application) : AndroidViewModel(app) {
         _clipPromptPan.value = settingsStore.clipPromptPan
         _clipPromptGitHub.value = settingsStore.clipPromptGitHub
         _clipPromptDirect.value = settingsStore.clipPromptDirect
+        _autoResumeOnLaunch.value = settingsStore.autoResumeOnLaunch
         _subscribed.value = settingsStore.subscribedList()
         _clipboardAutoParse.value = settingsStore.clipboardAutoParse
         _backgroundDownload.value = settingsStore.backgroundDownload

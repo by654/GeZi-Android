@@ -376,7 +376,7 @@ private fun maskId(id: String): String =
 
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
-private fun WebLoginDialog(
+internal fun WebLoginDialog(
     kind: PanKind,
     onDismiss: () -> Unit,
     onDone: (String) -> Unit,

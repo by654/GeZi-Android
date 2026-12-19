@@ -132,6 +132,12 @@ fun GeZiRoot(vm: GeZiViewModel, initialPage: String? = null) {
         return
     }
 
+    val onboardingVisible by vm.onboardingVisible.collectAsState()
+    if (onboardingVisible) {
+        OnboardingScreen(vm)
+        return
+    }
+
     BoxWithConstraints(Modifier.fillMaxSize().background(colors.appBg)) {
         val wide = maxWidth >= 720.dp || (maxWidth >= 560.dp && maxWidth > maxHeight)
         if (wide) {

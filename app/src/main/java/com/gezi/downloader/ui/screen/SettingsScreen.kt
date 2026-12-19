@@ -29,6 +29,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.gezi.downloader.core.PanKind
 import com.gezi.downloader.core.SearchEngines
+import com.gezi.downloader.download.ConcurrencyBudget
 import com.gezi.downloader.hasAllFilesAccess
 import com.gezi.downloader.openDownloadDir
 import com.gezi.downloader.requestAllFilesAccess
@@ -76,6 +77,7 @@ fun SettingsScreen(vm: GeZiViewModel) {
     val clipPan by vm.clipPromptPan.collectAsState()
     val clipGitHub by vm.clipPromptGitHub.collectAsState()
     val clipDirect by vm.clipPromptDirect.collectAsState()
+    val autoResume by vm.autoResumeOnLaunch.collectAsState()
 
     var threadPan by remember { mutableStateOf<PanKind?>(null) }
     var showDirPicker by remember { mutableStateOf(false) }
@@ -113,7 +115,7 @@ fun SettingsScreen(vm: GeZiViewModel) {
             val showAppearance = matches("外观", "主题", "音效", "配色", "颜色", "深色", "浅色", "进制", "大小", "单位", "KiB", "KiB/MiB")
             val showBrowser = matches("浏览器", "搜索", "引擎", "UA", "桌面")
             val showAdvanced = matches("隐私", "通知", "语言", "应用锁", "PIN", "归档", "规则", "快照", "统计", "订阅", "备份", "导入", "导出", "重置", "恢复默认", "后台", "解锁")
-            val showBackground = matches("后台", "剪贴板", "日志", "调试", "悬浮窗", "链接", "通知", "检测", "GitHub", "直链", "网盘")
+            val showBackground = matches("后台", "剪贴板", "日志", "调试", "悬浮窗", "链接", "通知", "检测", "GitHub", "直链", "网盘", "自动继续", "续传", "启动")
             val anyMatch = showNetwork || showLinkPool || showPlayer || showRepair ||
                 showStorage || showAppearance || showBrowser || showAdvanced || showBackground
             if (!anyMatch && q.isNotEmpty()) {
@@ -215,6 +217,8 @@ fun SettingsScreen(vm: GeZiViewModel) {
                     BackgroundCard(
                         background = background,
                         onBackground = vm::setBackgroundDownload,
+                        autoResume = autoResume,
+                        onAutoResume = vm::setAutoResumeOnLaunch,
                         clipboard = clipboard,
                         onClipboard = vm::setClipboardAutoParse,
                         diagnostic = diagnostic,
@@ -369,7 +373,7 @@ private fun NetworkCard(
 
         SettingsRow(
             label = "全局连接数上限",
-            hint = "全软件同时在途的下载连接总数，范围 1 – $MAX_CHUNK_THREADS，默认 512。连接过多会让前端卡死，调低更稳。"
+            hint = "全软件同时在途的下载连接总数，范围 1 – $MAX_CHUNK_THREADS，默认 512。设备会按可用内存自动限制在安全上限（当前设备 ${ConcurrencyBudget.safeGlobalMax} 路，内存预算 ${ConcurrencyBudget.maxHeapMb}MB），超过部分自动收敛并在内存吃紧时动态减半，避免高连接数导致闪退；调低更稳。"
         ) {
             SecondaryButton("$globalLimit  路", { showGlobalDialog = true })
         }
@@ -438,7 +442,7 @@ private fun NetworkCard(
     if (showGlobalDialog) {
         NumberDialog(
             title = "全局连接数上限",
-            hint = "范围 1 – $MAX_CHUNK_THREADS，默认 512。所有任务共享这个额度，调低可防止前端卡顿。",
+            hint = "范围 1 – $MAX_CHUNK_THREADS，默认 512。所有任务共享这个额度；实际会按设备内存预算自动封顶并在内存吃紧时动态收缩，调低更稳。",
             current = globalLimit,
             range = 1..MAX_CHUNK_THREADS,
             presets = GLOBAL_LIMIT_PRESETS,
@@ -879,6 +883,8 @@ private fun DirOption(
 private fun BackgroundCard(
     background: Boolean,
     onBackground: (Boolean) -> Unit,
+    autoResume: Boolean,
+    onAutoResume: (Boolean) -> Unit,
     clipboard: Boolean,
     onClipboard: (Boolean) -> Unit,
     diagnostic: String,
@@ -888,6 +894,12 @@ private fun BackgroundCard(
     SettingsCardContainer(title = "后台与调试", icon = Icons.Filled.Settings) {
         SettingsRow(label = "后台下载", hint = "开启后切到后台仍会继续下载，并在通知栏显示进度。") {
             GeZiCheckBox(background, onBackground, "允许后台继续下载")
+        }
+        SettingsRow(
+            label = "启动自动继续",
+            hint = "进入软件时自动继续上次未下完的任务（下载中/排队中；迅雷失败可重试任务）。关闭后这些任务以暂停状态恢复，需手动点继续；手动暂停的任务始终保持暂停。"
+        ) {
+            GeZiCheckBox(autoResume, onAutoResume, "进入软件时自动继续未下完的任务")
         }
         SettingsRow(label = "剪贴板", hint = "回到前台时静默解析，不抢焦点。") {
             GeZiCheckBox(clipboard, onClipboard, "复制分享链接时自动解析")

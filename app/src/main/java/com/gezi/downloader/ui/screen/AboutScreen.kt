@@ -10,9 +10,11 @@ import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Code
 import androidx.compose.material.icons.filled.Description
+import androidx.compose.material.icons.filled.PlayCircle
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
@@ -36,6 +38,11 @@ fun AboutScreen(vm: GeZiViewModel) {
     val checking by vm.checkingUpdate.collectAsState()
     val updateInfo by vm.updateInfo.collectAsState()
     val context = androidx.compose.ui.platform.LocalContext.current
+    LaunchedEffect(Unit) {
+        if (vm.settingsStore.updateNotice && status.isEmpty() && updateInfo == null) {
+            vm.checkUpdate()
+        }
+    }
 
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val wide = maxWidth >= 760.dp
@@ -88,6 +95,24 @@ fun AboutScreen(vm: GeZiViewModel) {
                 if (status.isNotEmpty()) {
                     Spacer(Modifier.height(8.dp))
                     TertiaryText(status)
+                }
+            }
+
+            Spacer(Modifier.height(12.dp))
+
+            GeZiCard(Modifier.fillMaxWidth(), padding = 14.dp) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f).padding(end = 10.dp)) {
+                        Text(
+                            "新手引导", fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold,
+                            color = colors.textPrimary
+                        )
+                        TertiaryText(
+                            "6 步边看边设：外观、备份导入、下载分类、登录、提醒与汇总，随时可重新查看。",
+                            Modifier.padding(top = 3.dp)
+                        )
+                    }
+                    SecondaryButton("重新查看引导", { vm.replayOnboarding() }, icon = Icons.Filled.PlayCircle)
                 }
             }
 

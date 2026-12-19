@@ -243,10 +243,10 @@ private val httpClient: okhttp3.OkHttpClient by lazy {
         .followRedirects(true)
         .followSslRedirects(true)
         .retryOnConnectionFailure(true)
-        .connectionPool(okhttp3.ConnectionPool(MAX_CHUNK_THREADS, 5, java.util.concurrent.TimeUnit.MINUTES))
+        .connectionPool(okhttp3.ConnectionPool(64, 5, java.util.concurrent.TimeUnit.MINUTES))
         .dispatcher(okhttp3.Dispatcher().apply {
-            maxRequests = MAX_CHUNK_THREADS
-            maxRequestsPerHost = MAX_CHUNK_THREADS
+            maxRequests = ConcurrencyBudget.safeGlobalMax
+            maxRequestsPerHost = ConcurrencyBudget.safeGlobalMax
         })
         .protocols(listOf(okhttp3.Protocol.HTTP_1_1))
         .build()
@@ -292,16 +292,27 @@ private fun worthReconnect(bps: Double, remainingBytes: Long, costMs: Long): Boo
 
 private class ConnectionLimiter(private val limitProvider: () -> Int) {
     @Volatile private var limit = limitProvider().coerceAtLeast(1)
+    @Volatile private var lastRefreshAt = 0L
     private val lock = Object()
     private var used = 0
 
     fun refresh() {
         limit = limitProvider().coerceAtLeast(1)
+        lastRefreshAt = System.currentTimeMillis()
         synchronized(lock) { lock.notifyAll() }
     }
 
     fun acquire(abort: () -> Boolean): Boolean {
         while (true) {
+            val now = System.currentTimeMillis()
+            if (now - lastRefreshAt >= 900L) {
+                lastRefreshAt = now
+                val next = limitProvider().coerceAtLeast(1)
+                if (next != limit) {
+                    limit = next
+                    synchronized(lock) { lock.notifyAll() }
+                }
+            }
             synchronized(lock) {
                 if (used < limit) {
                     used++
@@ -391,7 +402,9 @@ class DownloadManager(private val context: Context) {
     }
 
     private val limiter = RateLimiter { settings.maxTotalSpeedKB * 1024 }
-    private val connectionLimiter = ConnectionLimiter { settings.globalConnectionLimit }
+    private val connectionLimiter = ConnectionLimiter {
+        ConcurrencyBudget.effectiveGlobal(settings.globalConnectionLimit, 1)
+    }
 
     private val settings get() = AppContext.settingsStore
 
@@ -473,16 +486,19 @@ class DownloadManager(private val context: Context) {
     }
 
     private fun classifySubFor(fileName: String): String? {
+        val enabled = settings.classifyCategorySet()
         val ext = fileName.substringAfterLast('.', "").lowercase()
         if (ext.isNotEmpty()) {
             for (rule in settings.customRules.split(',')) {
                 val parts = rule.split(':')
                 if (parts.size == 2 && parts[0].trim().lowercase() == ext && parts[1].trim().isNotEmpty()) {
-                    return parts[1].trim().replace(Regex("[\\\\/:*?\"<>|]"), "_")
+                    val custom = parts[1].trim().replace(Regex("[\\\\/:*?\"<>|]"), "_")
+                    if (custom in enabled) return custom
                 }
             }
         }
-        return classifySubOf(fileName)
+        val sub = classifySubOf(fileName) ?: return null
+        return if (sub in enabled) sub else null
     }
 
     fun repairBrokenTasks(): Int {
@@ -514,6 +530,7 @@ class DownloadManager(private val context: Context) {
         val saved = TaskStore.loadAll()
         if (saved.isEmpty()) return
         var resumed = 0
+        val autoResume = settings.autoResumeOnLaunch
         for (s in saved) {
             if (runners.any { it.spec.id == s.task.id }) continue
             val task = TaskStore.revive(s)
@@ -525,12 +542,18 @@ class DownloadManager(private val context: Context) {
             }
             when (s.state) {
                 DownloadState.Running, DownloadState.Pending -> {
-                    runner.state = DownloadState.Pending
-                    resumed++
+                    if (autoResume) {
+                        runner.state = DownloadState.Pending
+                        runner.error = ""
+                        resumed++
+                    } else {
+                        runner.state = DownloadState.Paused
+                        runner.error = "启动时未自动继续，点继续可恢复下载"
+                    }
                 }
                 DownloadState.Paused -> runner.state = DownloadState.Paused
                 DownloadState.Failed -> {
-                    if (task.panKind == PanKind.Xunlei && settings.xunleiAutoRetry) {
+                    if (autoResume && task.panKind == PanKind.Xunlei && settings.xunleiAutoRetry) {
                         runner.state = DownloadState.Pending
                         runner.error = ""
                         resumed++
@@ -552,7 +575,10 @@ class DownloadManager(private val context: Context) {
         if (runners.isNotEmpty()) {
             ensureMonitor()
             publish(force = true)
-            LogStore.i("Download", "已恢复 ${runners.size} 个任务（其中 $resumed 个继续下载）")
+            LogStore.i(
+                "Download",
+                "已恢复 ${runners.size} 个任务（其中 $resumed 个继续下载，自动继续=${if (autoResume) "开" else "关"}，${ConcurrencyBudget.describe()}）"
+            )
         }
     }
 
@@ -591,7 +617,7 @@ class DownloadManager(private val context: Context) {
                 it.spec.panKind != PanKind.Ftp && it.spec.panKind != PanKind.Sftp
         }
         if (active.isEmpty()) return
-        val limit = settings.globalConnectionLimit.coerceAtLeast(1)
+        val limit = ConcurrencyBudget.effectiveGlobal(settings.globalConnectionLimit, active.size)
         val floor = minOf(16, maxOf(1, limit / active.size))
         val extraPool = (limit - floor * active.size).coerceAtLeast(0)
         val weights = active.map { maxOf(1L, it.total - it.downloaded) }
@@ -723,7 +749,7 @@ class DownloadManager(private val context: Context) {
 
     private fun threadsFor(task: DownloadTask): Int {
         val want = minOf(settings.threadsOf(task.panKind.name), settings.hddThreads)
-        return want.coerceIn(1, MAX_CHUNK_THREADS)
+        return want.coerceIn(1, ConcurrencyBudget.perTaskWorkerMax)
     }
 
 
@@ -1064,6 +1090,11 @@ class DownloadManager(private val context: Context) {
                     }
                 }
                 LogStore.w("Download", "远程下载失败：${spec.name} ${e.message}")
+            } catch (e: OutOfMemoryError) {
+                speed = 0
+                state = DownloadState.Failed
+                error = "内存不足，远程下载已中止"
+                LogStore.e("Download", "远程下载内存不足：${spec.name}")
             } finally {
                 remoteInput = null
                 runningFlag.set(false)
@@ -1181,6 +1212,13 @@ class DownloadManager(private val context: Context) {
                 while (true) {
                     try {
                         runEngineAttempt()
+                    } catch (e: OutOfMemoryError) {
+                        if (!cancelled.get() && !paused.get()) {
+                            state = DownloadState.Failed
+                            error = "内存不足，已自动中止高并发下载；请降低全局连接数或并发后重试"
+                            LogStore.e("Download", "内存不足，任务中止：${spec.name}（${ConcurrencyBudget.describe()}）")
+                        }
+                        break
                     } catch (e: Exception) {
                         if (!cancelled.get() && !paused.get()) {
                             state = DownloadState.Failed
@@ -1438,7 +1476,7 @@ class DownloadManager(private val context: Context) {
         @Volatile private var activeGate: SlowStartGate? = null
 
         fun applyGlobalCap(value: Int) {
-            val v = value.coerceAtLeast(1)
+            val v = value.coerceIn(1, ConcurrencyBudget.perTaskWorkerMax)
             val old = globalCap
             globalCap = v
             val g = activeGate ?: return
@@ -1638,8 +1676,9 @@ class DownloadManager(private val context: Context) {
         private fun runChunkedDownload(targetFile: File, known: Long) {
             var raf: RandomAccessFile? = null
             try {
-                val effThreads = minOf(threadsFor(spec), globalCap.coerceAtLeast(1))
-                var chunks = ChunkSplitter.split(known, effThreads)
+                val effThreads = minOf(threadsFor(spec), globalCap.coerceAtLeast(1), ConcurrencyBudget.perTaskWorkerMax)
+                val chunkSplitThreads = effThreads.coerceAtMost(ConcurrencyBudget.perTaskWorkerMax)
+                var chunks = ChunkSplitter.split(known, chunkSplitThreads)
                     .map { ResumeChunk(it.start, it.end, it.start) }
                 val fileIntact = targetFile.exists() && targetFile.length() == known
                 val resume = if (fileIntact) ResumeStore.load(targetPath) else null
@@ -1674,10 +1713,10 @@ class DownloadManager(private val context: Context) {
                 val queue = ConcurrentLinkedQueue(chunks)
                 val speedBytes = AtomicLong(0)
                 val fatal = java.util.concurrent.atomic.AtomicReference<Exception?>(null)
-                val gate = SlowStartGate(max(1, min(effThreads, chunks.size)))
+                val workerCount = ConcurrencyBudget.effectiveWorkers(effThreads, chunks.size)
+                val gate = SlowStartGate(workerCount)
                 activeGate = gate
-                gate.capTo(globalCap)
-                val workerCount = max(1, min(effThreads, chunks.size))
+                gate.capTo(minOf(globalCap, workerCount))
                 if (known <= SMALL_FILE_FAST_START_BYTES && chunks.size > 1) {
                     gate.openAll()
                     LogStore.i(
@@ -1688,49 +1727,69 @@ class DownloadManager(private val context: Context) {
                 LogStore.i(
                     "Download",
                     "并发预算：effThreads=$effThreads，worker=$workerCount，片=${chunks.size}，" +
-                        "堆=${Runtime.getRuntime().maxMemory() / 1024 / 1024}MB，" +
+                        "预算=${ConcurrencyBudget.describe()}，" +
                         "设置=${settings.threadsOf(spec.panKind.name)}/hdd=${settings.hddThreads}/" +
                         "任务=${settings.concurrentTasks}"
                 )
-                val workers = (0 until workerCount).map { w ->
-                    Thread({
-                        workerAlive.incrementAndGet()
-                        try {
-                            while (true) {
-                                if (cancelled.get() || paused.get()) break
-                                if (fatal.get() != null) break
-                                val finished = {
-                                    activeChunks.get() <= 0L && chunkDone.get() >= chunkTotal.toLong()
-                                }
-                                if (finished()) break
-                                val ok = gate.awaitTurn(w) {
-                                    cancelled.get() || paused.get() || fatal.get() != null || finished()
-                                }
-                                if (!ok) break
-                                val chunk = queue.poll()
-                                if (chunk == null) {
-                                    Thread.sleep(80)
-                                    continue
-                                }
-                                if (chunk.position > chunk.end) continue
-                                try {
-                                    downloadChunk(channel, chunk, speedBytes)
-                                } catch (e: Exception) {
-                                    if (fatal.compareAndSet(null, e)) {
-                                        LogStore.e(
-                                            "Download",
-                                            "worker-$w 致命异常，终止整个任务：${e.javaClass.simpleName} ${e.message}"
-                                        )
+                val workers = ArrayList<Thread>(workerCount)
+                for (w in 0 until workerCount) {
+                    var started: Thread? = null
+                    try {
+                        val th = Thread({
+                            workerAlive.incrementAndGet()
+                            try {
+                                while (true) {
+                                    if (cancelled.get() || paused.get()) break
+                                    if (fatal.get() != null) break
+                                    val finished = {
+                                        activeChunks.get() <= 0L && chunkDone.get() >= chunkTotal.toLong()
                                     }
-                                    break
+                                    if (finished()) break
+                                    val ok = gate.awaitTurn(w) {
+                                        cancelled.get() || paused.get() || fatal.get() != null || finished()
+                                    }
+                                    if (!ok) break
+                                    val chunk = queue.poll()
+                                    if (chunk == null) {
+                                        Thread.sleep(80)
+                                        continue
+                                    }
+                                    if (chunk.position > chunk.end) continue
+                                    try {
+                                        downloadChunk(channel, chunk, speedBytes)
+                                    } catch (e: Exception) {
+                                        if (fatal.compareAndSet(null, e)) {
+                                            LogStore.e(
+                                                "Download",
+                                                "worker-$w 致命异常，终止整个任务：${e.javaClass.simpleName} ${e.message}"
+                                            )
+                                        }
+                                        break
+                                    }
                                 }
+                            } catch (e: OutOfMemoryError) {
+                                if (fatal.compareAndSet(null, java.io.IOException("内存不足，已自动收缩并发并中止本次尝试"))) {
+                                    LogStore.e("Download", "worker-$w 内存不足，自动收缩并发：${spec.name}")
+                                }
+                            } catch (e: Throwable) {
+                                if (e is Exception) fatal.compareAndSet(null, e)
+                            } finally {
+                                workerAlive.decrementAndGet()
                             }
-                        } finally {
-                            workerAlive.decrementAndGet()
-                        }
-                    }, "gezi-worker-${spec.id.take(8)}-$w")
+                        }, "gezi-worker-${spec.id.take(8)}-$w")
+                        th.start()
+                        started = th
+                    } catch (t: Throwable) {
+                        LogStore.w(
+                            "Download",
+                            "线程创建受限（已启动 ${workers.size}/$workerCount）：${t.javaClass.simpleName}，自动降级"
+                        )
+                    }
+                    if (started != null) workers.add(started) else break
                 }
-                workers.forEach { it.start() }
+                if (workers.isEmpty()) {
+                    throw java.io.IOException("内存不足，无法创建下载线程；请降低全局连接数后重试")
+                }
 
                 var lastBytes = 0L
                 var lastAdvanceAt = 0L
@@ -1810,7 +1869,8 @@ class DownloadManager(private val context: Context) {
                             activeChunks.get() >= maxOf(2, cap / 2)
                         val strained = peak > 2.0 * 1024 * 1024 && smoothBps < peak * 0.4
 
-                        if (meaningful && strained && cap > ADAPTIVE_MIN_WORKERS) {
+                        val minWorkers = minOf(ADAPTIVE_MIN_WORKERS, maxOf(1, workerCount / 2))
+                        if (meaningful && strained && cap > minWorkers) {
                             if (clock - shrinkAt >= SHRINK_OBSERVE_MS) {
                                 if (shrinkSpeed > 0 && smoothBps < shrinkSpeed * 1.15) {
                                     gate.restore(effThreads)
@@ -1822,7 +1882,7 @@ class DownloadManager(private val context: Context) {
                                     shrinkSpeed = 0.0
                                     shrinkAt = clock
                                 } else {
-                                    val next = maxOf(ADAPTIVE_MIN_WORKERS, cap * 3 / 4)
+                                    val next = maxOf(minWorkers, cap * 3 / 4)
                                     if (next < cap) {
                                         gate.shrink(next)
                                         shrinkSpeed = smoothBps
