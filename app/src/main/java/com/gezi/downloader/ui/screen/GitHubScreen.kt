@@ -66,7 +66,7 @@ fun GitHubScreen(vm: GeZiViewModel) {
                     value = st.input,
                     onValueChange = vm::setGitHubInput,
                     modifier = Modifier.weight(1f),
-                    placeholder = "https://github.com/owner/repo"
+                    placeholder = "https://github.example.com/demo/repo"
                 )
                 Spacer(Modifier.width(8.dp))
                 SolidButton(
@@ -90,7 +90,7 @@ fun GitHubScreen(vm: GeZiViewModel) {
                     value = searchQuery,
                     onValueChange = { searchQuery = it },
                     modifier = Modifier.weight(1f),
-                    placeholder = "搜索仓库，如 okhttp / v2ray / 关键词"
+                    placeholder = "搜索仓库：owner/repo 或关键词"
                 )
                 Spacer(Modifier.width(8.dp))
                 SolidButton(
@@ -610,7 +610,7 @@ private fun GitHubSettingsDialog(
                 value = prefix,
                 onValueChange = { prefix = it },
                 modifier = Modifier.weight(2f),
-                placeholder = "https://your-proxy/"
+                placeholder = "https://proxy.example.com/"
             )
         }
         Spacer(Modifier.height(8.dp))

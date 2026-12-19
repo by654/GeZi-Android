@@ -20,6 +20,7 @@ import com.gezi.downloader.pan.QuarkProviderAdapter
 import com.gezi.downloader.store.Account
 import com.gezi.downloader.store.HistoryItem
 import com.gezi.downloader.store.MAX_CHUNK_THREADS
+import com.gezi.downloader.store.MAX_CONCURRENT_TASKS
 import com.gezi.downloader.ui.component.formatSpeed
 import com.gezi.downloader.ui.component.formatTaskSpeed
 import com.gezi.downloader.ui.component.formatTaskSize
@@ -290,6 +291,44 @@ class GeZiViewModel(app: Application) : AndroidViewModel(app) {
 
     private val _autoResumeOnLaunch = MutableStateFlow(settingsStore.autoResumeOnLaunch)
     val autoResumeOnLaunch: StateFlow<Boolean> = _autoResumeOnLaunch
+
+    private val _classifyCategories = MutableStateFlow(settingsStore.classifyCategorySet())
+    val classifyCategories: StateFlow<Set<String>> = _classifyCategories
+
+    private val _batchInput = MutableStateFlow("")
+    val batchInput: StateFlow<String> = _batchInput
+
+    private val _batchItems = MutableStateFlow(loadBatchItems())
+    val batchItems: StateFlow<List<BatchItem>> = _batchItems
+
+    private val _batchExpanded = MutableStateFlow<BatchExpandedState?>(null)
+    val batchExpanded: StateFlow<BatchExpandedState?> = _batchExpanded
+
+    private val _batchBusy = MutableStateFlow(false)
+    val batchBusy: StateFlow<Boolean> = _batchBusy
+
+    private val _batchProgress = MutableStateFlow("")
+    val batchProgress: StateFlow<String> = _batchProgress
+
+    private val _batchConcurrent = MutableStateFlow(settingsStore.batchConcurrent)
+    val batchConcurrent: StateFlow<Int> = _batchConcurrent
+
+    private val _batchThreads = MutableStateFlow(settingsStore.batchThreads)
+    val batchThreads: StateFlow<Int> = _batchThreads
+
+    private val _batchConnections = MutableStateFlow(settingsStore.batchConnections)
+    val batchConnections: StateFlow<Int> = _batchConnections
+
+    private val _batchDownloadDir = MutableStateFlow(settingsStore.batchDownloadDir)
+    val batchDownloadDir: StateFlow<String> = _batchDownloadDir
+
+    private val _batchAutoClassify = MutableStateFlow(settingsStore.batchAutoClassify)
+    val batchAutoClassify: StateFlow<Int> = _batchAutoClassify
+
+    private val _batchCategories = MutableStateFlow(settingsStore.batchCategories)
+    val batchCategories: StateFlow<String> = _batchCategories
+
+    private val batchGhBoards = mutableMapOf<String, GitHubBoard>()
 
     fun setAutoResumeOnLaunch(value: Boolean) {
         _autoResumeOnLaunch.value = value
@@ -794,13 +833,16 @@ class GeZiViewModel(app: Application) : AndroidViewModel(app) {
         val out = ArrayList<PanFileEntry>()
         val seenDirs = HashSet<String>()
         var folderCount = 0
+        fun joinDir(vararg parts: String): String =
+            parts.filter { it.isNotBlank() }.joinToString("/")
         suspend fun walk(items: List<PanFileEntry>, prefix: String, depth: Int) {
             if (depth > 12) throw PanApiException("文件夹层级过深，已停止展开")
             for (e in items) {
+                val base = joinDir(prefix, e.relativeDir)
                 if (e.isDir) {
                     if (!seenDirs.add(e.fid)) continue
                     val seg = safeSegment(e.name)
-                    val next = if (prefix.isEmpty()) seg else "$prefix/$seg"
+                    val next = joinDir(base, seg)
                     folderCount++
                     if (folderCount % 5 == 1) {
                         onProgress("正在展开文件夹：$next（已发现 ${out.size} 个文件）")
@@ -816,7 +858,7 @@ class GeZiViewModel(app: Application) : AndroidViewModel(app) {
                     if (out.size >= MAX_FOLDER_FILES) {
                         throw PanApiException("文件夹内文件超过 $MAX_FOLDER_FILES 个，请进入子文件夹分批下载")
                     }
-                    out.add(e.copy(relativeDir = prefix))
+                    out.add(e.copy(relativeDir = base))
                 }
             }
         }
@@ -825,11 +867,68 @@ class GeZiViewModel(app: Application) : AndroidViewModel(app) {
         return out
     }
 
+    private suspend fun enqueueLinksNow(
+        kind: PanKind,
+        files: List<PanFileEntry>,
+        shareRef: PanShareRef?,
+        options: TaskEnqueueOptions,
+        fetch: suspend (PanProvider) -> List<DownloadLink>,
+        fetchPool: (suspend (PanProvider) -> Map<String, List<String>>)?,
+        refresh: suspend (String) -> String?
+    ): Int {
+        val provider = providerFor(kind)
+        val links = withContext(Dispatchers.IO) { fetch(provider) }
+        syncCredential(kind, provider)
+        val pool = try {
+            withContext(Dispatchers.IO) { fetchPool?.invoke(provider) } ?: emptyMap()
+        } catch (_: Exception) {
+            emptyMap()
+        }
+        LogStore.i(
+            "Download",
+            "取链成功：${files.size} 个文件，返回 ${links.size} 条直链" +
+                if (shareRef != null) "（分享 ${shareRef.shareId}）" else "（我的网盘）"
+        )
+        links.forEachIndexed { index, link ->
+            val urls = (pool[link.fid] ?: emptyList())
+                .filter { it.isNotEmpty() && it != link.downloadUrl }
+            val byFid = files.firstOrNull { it.fid == link.fid }
+            val byOrder = files.getOrNull(index)?.takeIf { links.size == files.size }
+            val entry = byFid ?: byOrder ?: files.firstOrNull { it.name == link.name }
+            val realFid = entry?.fid ?: link.fid
+            downloadManager.enqueue(
+                DownloadTask(
+                    id = UUID.randomUUID().toString(),
+                    name = link.name,
+                    url = link.downloadUrl,
+                    referer = downloadRefererFor(kind),
+                    size = link.size,
+                    panKind = kind,
+                    storedId = link.storedId,
+                    md5 = link.md5, sha1 = link.sha1, sha256 = link.sha256,
+                    fid = realFid,
+                    headers = downloadHeadersFor(kind),
+                    urls = urls,
+                    headerRefresher = { downloadHeadersFor(kind) },
+                    refresher = { refresh(realFid) },
+                    fromShare = shareRef != null,
+                    pwdId = shareRef?.shareId ?: "",
+                    stoken = shareRef?.stoken ?: "",
+                    passcode = shareRef?.passcode ?: "",
+                    token = entry?.token ?: "",
+                    relativeDir = entry?.relativeDir ?: ""
+                ).withOptions(options)
+            )
+        }
+        return links.size
+    }
+
     private fun enqueueWithLinks(
         kind: PanKind,
         files: List<PanFileEntry>,
         shareRef: PanShareRef? = null,
         clearOwnSelection: Boolean = false,
+        options: TaskEnqueueOptions = TaskEnqueueOptions(),
         fetch: suspend (PanProvider) -> List<DownloadLink>,
         fetchPool: (suspend (PanProvider) -> Map<String, List<String>>)? = null,
         refresh: suspend (String) -> String?
@@ -837,51 +936,8 @@ class GeZiViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             _loadingLinks.value = true
             try {
-                val provider = providerFor(kind)
-                val links = withContext(Dispatchers.IO) { fetch(provider) }
-                syncCredential(kind, provider)
-                val pool = try {
-                    withContext(Dispatchers.IO) { fetchPool?.invoke(provider) } ?: emptyMap()
-                } catch (_: Exception) {
-                    emptyMap()
-                }
-                LogStore.i(
-                    "Download",
-                    "取链成功：${files.size} 个文件，返回 ${links.size} 条直链" +
-                        if (shareRef != null) "（分享 ${shareRef.shareId}）" else "（我的网盘）"
-                )
-                links.forEachIndexed { index, link ->
-                    val urls = (pool[link.fid] ?: emptyList())
-                        .filter { it.isNotEmpty() && it != link.downloadUrl }
-                    val byFid = files.firstOrNull { it.fid == link.fid }
-                    val byOrder = files.getOrNull(index)?.takeIf { links.size == files.size }
-                    val entry = byFid ?: byOrder ?: files.firstOrNull { it.name == link.name }
-                    val realFid = entry?.fid ?: link.fid
-                    downloadManager.enqueue(
-                        DownloadTask(
-                            id = UUID.randomUUID().toString(),
-                            name = link.name,
-                            url = link.downloadUrl,
-                            referer = downloadRefererFor(kind),
-                            size = link.size,
-                            panKind = kind,
-                            storedId = link.storedId,
-                            md5 = link.md5, sha1 = link.sha1, sha256 = link.sha256,
-                            fid = realFid,
-                            headers = downloadHeadersFor(kind),
-                            urls = urls,
-                            headerRefresher = { downloadHeadersFor(kind) },
-                            refresher = { refresh(realFid) },
-                            fromShare = shareRef != null,
-                            pwdId = shareRef?.shareId ?: "",
-                            stoken = shareRef?.stoken ?: "",
-                            passcode = shareRef?.passcode ?: "",
-                            token = entry?.token ?: "",
-                            relativeDir = entry?.relativeDir ?: ""
-                        )
-                    )
-                }
-                _message.value = if (links.size == files.size) "已加入下载队列：${links.size} 个文件" else "已加入下载队列：${links.size}/${files.size} 个文件"
+                val count = enqueueLinksNow(kind, files, shareRef, options, fetch, fetchPool, refresh)
+                _message.value = if (count == files.size) "已加入下载队列：$count 个文件" else "已加入下载队列：$count/${files.size} 个文件"
                 _selected.value = emptySet()
                 if (clearOwnSelection) _ownSelected.value = emptySet()
             } catch (e: Exception) {
@@ -986,7 +1042,14 @@ class GeZiViewModel(app: Application) : AndroidViewModel(app) {
         return if (decoded.isBlank()) "download-${System.currentTimeMillis()}.bin" else decoded
     }
 
-    private fun enqueueDirect(name: String, url: String, size: Long, referer: String, userAgent: String = "") {
+    private fun enqueueDirect(
+        name: String,
+        url: String,
+        size: Long,
+        referer: String,
+        userAgent: String = "",
+        options: TaskEnqueueOptions = TaskEnqueueOptions()
+    ) {
         val headers = linkedMapOf(
             "User-Agent" to userAgent.ifBlank {
                 "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36"
@@ -1005,7 +1068,7 @@ class GeZiViewModel(app: Application) : AndroidViewModel(app) {
                 fid = url,
                 headers = headers,
                 headerRefresher = { headers.toMap() }
-            )
+            ).withOptions(options)
         )
     }
 
@@ -1206,7 +1269,8 @@ class GeZiViewModel(app: Application) : AndroidViewModel(app) {
         origin: String,
         candidates: List<String>,
         size: Long,
-        sha256: String
+        sha256: String,
+        options: TaskEnqueueOptions = TaskEnqueueOptions()
     ) {
         val list = candidates.ifEmpty { listOf(origin) }
         runCatching {
@@ -1230,7 +1294,7 @@ class GeZiViewModel(app: Application) : AndroidViewModel(app) {
                 headerRefresher = { downloadHeadersFor(PanKind.GitHub) },
                 refresher = { GitHubCenter.refreshUrl(origin) },
                 forceVerify = sha256.isNotEmpty()
-            )
+            ).withOptions(options)
         )
     }
 
@@ -2141,6 +2205,543 @@ class GeZiViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    fun setClassifyCategories(set: Set<String>) {
+        settingsStore.classifyCategories = set.joinToString(",")
+        _classifyCategories.value = settingsStore.classifyCategorySet()
+        _message.value = "分类文件夹已更新（${set.size} 类）"
+    }
+
+    private fun loadBatchItems(): List<BatchItem> = runCatching {
+        val arr = org.json.JSONArray(settingsStore.batchItemsJson)
+        (0 until arr.length()).mapNotNull { i ->
+            arr.optJSONObject(i)?.let { BatchItem.fromJson(it) }
+        }
+    }.getOrDefault(emptyList())
+
+    private fun saveBatchItems() {
+        val arr = org.json.JSONArray()
+        _batchItems.value.forEach { arr.put(it.toJson()) }
+        settingsStore.batchItemsJson = arr.toString()
+    }
+
+    private fun updateBatchItem(item: BatchItem) {
+        _batchItems.value = _batchItems.value.map { if (it.id == item.id) item else it }
+        saveBatchItems()
+    }
+
+    fun setBatchInput(text: String) {
+        _batchInput.value = text
+    }
+
+    fun addBatchLinks(text: String) {
+        val links = BatchLinks.extract(text)
+        if (links.isEmpty()) {
+            _message.value = "没有识别到可下载的链接（支持分享链接、GitHub、http/https/ftp/sftp）"
+            return
+        }
+        val existing = _batchItems.value.map { it.raw }.toSet()
+        val fresh = links.filter { it !in existing }
+        if (fresh.isEmpty()) {
+            _message.value = "列表里已经有这些链接了"
+            return
+        }
+        val added = fresh.map { raw ->
+            BatchItem(
+                id = UUID.randomUUID().toString(),
+                raw = raw,
+                kind = LinkClassifier.classify(raw),
+                selected = true
+            )
+        }
+        _batchItems.value = _batchItems.value + added
+        saveBatchItems()
+        _batchInput.value = ""
+        val skipped = links.size - fresh.size
+        _message.value = "已添加 ${added.size} 条链接" + if (skipped > 0) "（忽略 $skipped 条重复）" else ""
+        LogStore.i("Batch", "添加批量链接 ${added.size} 条")
+    }
+
+    fun toggleBatchItem(id: String, checked: Boolean) {
+        val item = _batchItems.value.firstOrNull { it.id == id } ?: return
+        updateBatchItem(item.copy(selected = checked))
+    }
+
+    fun selectAllBatch(checked: Boolean) {
+        _batchItems.value = _batchItems.value.map { it.copy(selected = checked) }
+        saveBatchItems()
+    }
+
+    fun deleteBatchItem(id: String) {
+        _batchItems.value = _batchItems.value.filterNot { it.id == id }
+        batchGhBoards.remove(id)
+        if (_batchExpanded.value?.itemId == id) _batchExpanded.value = null
+        saveBatchItems()
+        _message.value = "已删除该链接"
+    }
+
+    fun deleteSelectedBatchItems() {
+        val count = _batchItems.value.count { it.selected }
+        if (count == 0) {
+            _message.value = "请先勾选要删除的链接"
+            return
+        }
+        val ids = _batchItems.value.filter { it.selected }.map { it.id }.toSet()
+        _batchItems.value = _batchItems.value.filterNot { it.id in ids }
+        ids.forEach { batchGhBoards.remove(it) }
+        if (_batchExpanded.value?.itemId in ids) _batchExpanded.value = null
+        saveBatchItems()
+        _message.value = "已批量删除 $count 条链接"
+    }
+
+    fun editBatchItem(id: String, raw: String): Boolean {
+        val cleaned = raw.trim()
+        if (cleaned.isEmpty()) {
+            _message.value = "链接不能为空"
+            return false
+        }
+        val kind = LinkClassifier.classify(cleaned)
+        if (kind == LinkKind.None) {
+            _message.value = "无法识别该链接，支持网盘分享 / GitHub / 直链"
+            return false
+        }
+        val item = _batchItems.value.firstOrNull { it.id == id } ?: return false
+        batchGhBoards.remove(id)
+        updateBatchItem(item.copy(raw = cleaned, kind = kind, selected = true, panEntries = emptyList(), panTouched = false, ghSelectedIds = emptyList(), ghHasManualSelection = false, ghReleaseIndex = 0))
+        if (_batchExpanded.value?.itemId == id) _batchExpanded.value = null
+        _message.value = "链接已更新"
+        return true
+    }
+
+    fun toggleBatchExpand(id: String) {
+        if (_batchExpanded.value?.itemId == id) {
+            _batchExpanded.value = null
+            return
+        }
+        val item = _batchItems.value.firstOrNull { it.id == id } ?: return
+        if (item.kind == LinkKind.Direct || item.kind == LinkKind.None) {
+            _batchExpanded.value = BatchExpandedState(itemId = id, kind = item.kind)
+            return
+        }
+        _batchExpanded.value = BatchExpandedState(itemId = id, kind = item.kind, loading = true)
+        viewModelScope.launch {
+            try {
+                if (item.kind == LinkKind.Pan) {
+                    val ref = PanUrlParser.parse(item.raw)
+                        ?: throw PanApiException("无法识别的分享链接，请确认是夸克/UC/阿里/迅雷的分享链接")
+                    if (ref.passcode.isEmpty()) ref.passcode = _passcode.value.trim()
+                    val provider = providerFor(ref.kind)
+                    val list = withContext(Dispatchers.IO) { provider.listShare(ref, ref.startFid) }
+                    syncCredential(ref.kind, provider)
+                    if (_batchExpanded.value?.itemId != id) return@launch
+                    _batchExpanded.value = BatchExpandedState(
+                        itemId = id,
+                        kind = LinkKind.Pan,
+                        shareRef = ref,
+                        path = listOf("分享目录" to ref.startFid),
+                        panFiles = list
+                    )
+                    LogStore.i("Batch", "展开分享链接成功：${ref.kind} ${ref.shareId}，${list.size} 项")
+                } else {
+                    val board = withContext(Dispatchers.IO) {
+                        GitHubCenter.load(item.raw, settingsStore.githubToken, useMirrors = settingsStore.githubAccel)
+                    }
+                    batchGhBoards[id] = board
+                    if (_batchExpanded.value?.itemId != id) return@launch
+                    val relIdx = if (board.releases.isEmpty()) 0 else item.ghReleaseIndex.coerceIn(0, board.releases.lastIndex)
+                    val relBoard = board.copy(releaseIndex = relIdx)
+                    val initialIds = if (item.ghHasManualSelection) {
+                        item.ghSelectedIds.toSet()
+                    } else {
+                        defaultGitHubSelection(relBoard, _gitHub.value.copy(abiFilter = settingsStore.githubAbiFilter))
+                    }
+                    val valid = relBoard.assets.filter { it.id in initialIds }.map { it.id }.toSet()
+                    updateBatchItem(item.copy(ghReleaseIndex = relIdx, ghSelectedIds = valid.toList()))
+                    _batchExpanded.value = BatchExpandedState(
+                        itemId = id,
+                        kind = LinkKind.GitHub,
+                        ghBoard = relBoard,
+                        ghReleaseIndex = relIdx,
+                        ghSelected = valid,
+                        ghNodeLabel = board.nodeLabel
+                    )
+                    LogStore.i("Batch", "展开 GitHub 链接成功：${board.repo?.fullName ?: board.single?.fileName}，${board.releases.size} 个版本")
+                }
+            } catch (e: Exception) {
+                if (_batchExpanded.value?.itemId == id) {
+                    _batchExpanded.value = BatchExpandedState(
+                        itemId = id,
+                        kind = item.kind,
+                        error = e.message ?: "解析失败"
+                    )
+                }
+                LogStore.e("Batch", "展开批量链接失败：${item.raw.take(80)} · ${e.message}")
+            }
+        }
+    }
+
+    private fun loadBatchPanDir(expanded: BatchExpandedState, path: List<Pair<String, String>>) {
+        val ref = expanded.shareRef ?: return
+        _batchExpanded.value = expanded.copy(loading = true, error = "", path = path)
+        viewModelScope.launch {
+            try {
+                val provider = providerFor(ref.kind)
+                val list = withContext(Dispatchers.IO) { provider.listShare(ref, path.last().second) }
+                syncCredential(ref.kind, provider)
+                val cur = _batchExpanded.value
+                if (cur != null && cur.itemId == expanded.itemId && cur.kind == LinkKind.Pan) {
+                    _batchExpanded.value = cur.copy(loading = false, path = path, panFiles = list, error = "")
+                }
+            } catch (e: Exception) {
+                val cur = _batchExpanded.value
+                if (cur != null && cur.itemId == expanded.itemId) {
+                    _batchExpanded.value = cur.copy(loading = false, error = e.message ?: "打开目录失败")
+                }
+            }
+        }
+    }
+
+    fun batchOpenDir(entry: PanFileEntry) {
+        val ex = _batchExpanded.value ?: return
+        if (ex.kind != LinkKind.Pan || !entry.isDir) return
+        loadBatchPanDir(ex, ex.path + (entry.name to entry.fid))
+    }
+
+    fun batchPanBack() {
+        val ex = _batchExpanded.value ?: return
+        if (ex.kind != LinkKind.Pan || ex.path.size <= 1) return
+        loadBatchPanDir(ex, ex.path.dropLast(1))
+    }
+
+    fun batchTogglePanFile(entry: PanFileEntry) {
+        val ex = _batchExpanded.value ?: return
+        if (ex.kind != LinkKind.Pan) return
+        val item = _batchItems.value.firstOrNull { it.id == ex.itemId } ?: return
+        val base = ex.path.drop(1).joinToString("/") { it.first }
+        val exists = item.panEntries.any { it.fid == entry.fid }
+        val next = if (exists) {
+            item.panEntries.filterNot { it.fid == entry.fid }
+        } else {
+            item.panEntries + BatchPanEntry(entry.fid, entry.name, entry.size, entry.isDir, entry.token, base)
+        }
+        updateBatchItem(item.copy(panEntries = next, panTouched = true))
+    }
+
+    fun batchSelectAllPan() {
+        val ex = _batchExpanded.value ?: return
+        if (ex.kind != LinkKind.Pan) return
+        val item = _batchItems.value.firstOrNull { it.id == ex.itemId } ?: return
+        val base = ex.path.drop(1).joinToString("/") { it.first }
+        val map = item.panEntries.associateBy { it.fid }.toMutableMap()
+        ex.panFiles.forEach { f ->
+            map[f.fid] = BatchPanEntry(f.fid, f.name, f.size, f.isDir, f.token, base)
+        }
+        updateBatchItem(item.copy(panEntries = map.values.toList(), panTouched = true))
+    }
+
+    fun batchClearPanSelection() {
+        val ex = _batchExpanded.value ?: return
+        val item = _batchItems.value.firstOrNull { it.id == ex.itemId } ?: return
+        updateBatchItem(item.copy(panEntries = emptyList(), panTouched = true))
+    }
+
+    fun batchSelectRelease(index: Int) {
+        val ex = _batchExpanded.value ?: return
+        if (ex.kind != LinkKind.GitHub) return
+        val board = ex.ghBoard ?: return
+        if (index !in board.releases.indices) return
+        val item = _batchItems.value.firstOrNull { it.id == ex.itemId } ?: return
+        val relBoard = board.copy(releaseIndex = index)
+        val default = defaultGitHubSelection(relBoard, _gitHub.value.copy(abiFilter = settingsStore.githubAbiFilter))
+        updateBatchItem(item.copy(ghReleaseIndex = index, ghSelectedIds = default.toList(), ghHasManualSelection = false))
+        _batchExpanded.value = ex.copy(ghBoard = relBoard, ghReleaseIndex = index, ghSelected = default)
+    }
+
+    fun batchToggleGhAsset(id: Long, checked: Boolean) {
+        val ex = _batchExpanded.value ?: return
+        if (ex.kind != LinkKind.GitHub) return
+        val item = _batchItems.value.firstOrNull { it.id == ex.itemId } ?: return
+        val next = ex.ghSelected.toMutableSet()
+        if (checked) next.add(id) else next.remove(id)
+        updateBatchItem(item.copy(ghSelectedIds = next.toList(), ghHasManualSelection = true))
+        _batchExpanded.value = ex.copy(ghSelected = next)
+    }
+
+    fun batchSelectAllGh() {
+        val ex = _batchExpanded.value ?: return
+        val board = ex.ghBoard ?: return
+        val item = _batchItems.value.firstOrNull { it.id == ex.itemId } ?: return
+        val ids = board.assets.filter { !it.phoneNoise }.map { it.id }.toSet()
+        updateBatchItem(item.copy(ghSelectedIds = ids.toList(), ghHasManualSelection = true))
+        _batchExpanded.value = ex.copy(ghSelected = ids)
+    }
+
+    fun batchClearGhSelection() {
+        val ex = _batchExpanded.value ?: return
+        val item = _batchItems.value.firstOrNull { it.id == ex.itemId } ?: return
+        updateBatchItem(item.copy(ghSelectedIds = emptyList(), ghHasManualSelection = true))
+        _batchExpanded.value = ex.copy(ghSelected = emptySet())
+    }
+
+    fun batchCopyGhLinks() {
+        val ex = _batchExpanded.value ?: return
+        val board = ex.ghBoard ?: return
+        val chosen = board.assets.filter { it.id in ex.ghSelected }
+        if (chosen.isEmpty()) {
+            _message.value = "请先勾选要复制的附件"
+            return
+        }
+        val text = chosen.joinToString("\n") { it.url }
+        runCatching {
+            val cm = AppContext.app.getSystemService(android.content.Context.CLIPBOARD_SERVICE)
+                as android.content.ClipboardManager
+            cm.setPrimaryClip(android.content.ClipData.newPlainText("GeZi Batch GitHub", text))
+        }
+        _message.value = "已复制 ${chosen.size} 条附件直链"
+    }
+
+    fun setBatchConcurrent(value: Int) {
+        val v = if (value <= 0) 0 else value.coerceIn(1, MAX_CONCURRENT_TASKS)
+        _batchConcurrent.value = v
+        settingsStore.batchConcurrent = v
+    }
+
+    fun setBatchThreads(value: Int) {
+        val v = if (value <= 0) 0 else value.coerceIn(1, MAX_CHUNK_THREADS)
+        _batchThreads.value = v
+        settingsStore.batchThreads = v
+    }
+
+    fun setBatchConnections(value: Int) {
+        val v = if (value <= 0) 0 else value.coerceIn(1, MAX_CHUNK_THREADS)
+        _batchConnections.value = v
+        settingsStore.batchConnections = v
+    }
+
+    fun setBatchDownloadDir(path: String) {
+        val v = path.trim()
+        _batchDownloadDir.value = v
+        settingsStore.batchDownloadDir = v
+    }
+
+    fun setBatchAutoClassify(mode: Int) {
+        val v = mode.coerceIn(-1, 1)
+        _batchAutoClassify.value = v
+        settingsStore.batchAutoClassify = v
+    }
+
+    fun setBatchCategories(set: Set<String>) {
+        val v = set.joinToString(",")
+        _batchCategories.value = v
+        settingsStore.batchCategories = v
+    }
+
+    fun resetBatchSettings() {
+        _batchConcurrent.value = 0
+        _batchThreads.value = 0
+        _batchConnections.value = 0
+        _batchDownloadDir.value = ""
+        _batchAutoClassify.value = -1
+        _batchCategories.value = ""
+        settingsStore.batchConcurrent = 0
+        settingsStore.batchThreads = 0
+        settingsStore.batchConnections = 0
+        settingsStore.batchDownloadDir = ""
+        settingsStore.batchAutoClassify = -1
+        settingsStore.batchCategories = ""
+        _message.value = "批量下载参数已恢复为跟随设置"
+    }
+
+    private fun batchOptions(group: String): TaskEnqueueOptions = TaskEnqueueOptions(
+        threads = _batchThreads.value,
+        connections = _batchConnections.value,
+        dir = _batchDownloadDir.value.trim(),
+        autoClassify = _batchAutoClassify.value,
+        categories = _batchCategories.value,
+        batchGroup = group,
+        batchConcurrent = _batchConcurrent.value
+    )
+
+    fun startBatchDownloads() {
+        val chosen = _batchItems.value.filter { it.selected }
+        if (chosen.isEmpty()) {
+            _message.value = "请先勾选要下载的链接"
+            return
+        }
+        if (_batchBusy.value) {
+            _message.value = "批量任务正在处理中，请稍候"
+            return
+        }
+        viewModelScope.launch {
+            _batchBusy.value = true
+            var totalFiles = 0
+            var failed = 0
+            val group = "batch-${System.currentTimeMillis()}"
+            val opts = batchOptions(group)
+            LogStore.i(
+                "Batch",
+                "开始批量下载：${chosen.size} 条链接，参数=${if (opts.threads > 0) "线程 ${opts.threads}" else "线程跟随"} / " +
+                    "${if (opts.connections > 0) "连接 ${opts.connections}" else "连接跟随"} / " +
+                    "${if (opts.batchConcurrent > 0) "并发 ${opts.batchConcurrent}" else "并发跟随"} / " +
+                    "目录=${opts.dir.ifEmpty { "跟随默认" }}"
+            )
+            try {
+                for ((index, item) in chosen.withIndex()) {
+                    _batchProgress.value = "正在处理 ${index + 1}/${chosen.size}：${item.raw.take(56)}"
+                    try {
+                        val n = when (item.kind) {
+                            LinkKind.Pan -> enqueueBatchPan(item, opts)
+                            LinkKind.GitHub -> enqueueBatchGitHub(item, opts)
+                            LinkKind.Direct -> enqueueBatchDirect(item, opts)
+                            LinkKind.None -> 0
+                        }
+                        if (n > 0) totalFiles += n else failed++
+                    } catch (e: kotlinx.coroutines.CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        failed++
+                        LogStore.e("Batch", "批量项失败：${item.raw.take(80)} · ${e.message}")
+                    }
+                }
+            } finally {
+                _batchBusy.value = false
+                _batchProgress.value = ""
+            }
+            _message.value = when {
+                totalFiles > 0 && failed > 0 -> "已加入下载队列：$totalFiles 个文件（$failed 条失败）"
+                totalFiles > 0 -> "已加入下载队列：$totalFiles 个文件"
+                else -> "没有可下载的文件，请展开链接确认已勾选文件或文件夹"
+            }
+            LogStore.i("Batch", "批量下载完成：成功 $totalFiles 个文件，失败 $failed 条")
+        }
+    }
+
+    private suspend fun enqueueBatchPan(item: BatchItem, opts: TaskEnqueueOptions): Int {
+        val ref = PanUrlParser.parse(item.raw)
+            ?: throw PanApiException("无法识别的分享链接：${item.raw.take(60)}")
+        if (ref.passcode.isEmpty()) ref.passcode = _passcode.value.trim()
+        if (item.panEntries.isEmpty() && item.panTouched) throw PanApiException("该分享链接未勾选任何文件或文件夹")
+        val provider = providerFor(ref.kind)
+        var entries: List<PanFileEntry> = if (item.panEntries.isNotEmpty()) {
+            item.panEntries.map { it.toPanFile() }
+        } else {
+            val root = withContext(Dispatchers.IO) { provider.listShare(ref, ref.startFid) }
+            syncCredential(ref.kind, provider)
+            root
+        }
+        if (entries.isEmpty()) throw PanApiException("分享链接里没有可下载的文件")
+        if (entries.any { it.isDir }) {
+            entries = expandShareEntries(ref, entries) { _batchProgress.value = it }
+        }
+        if (entries.isEmpty()) throw PanApiException("所选文件夹里没有可下载的文件")
+        val expanded = entries
+        val count = enqueueLinksNow(
+            kind = ref.kind,
+            files = expanded,
+            shareRef = ref,
+            options = opts,
+            fetch = { p -> p.getShareDownloadLinks(ref, expanded) },
+            fetchPool = { p ->
+                (p as? QuarkProviderAdapter)?.allShareLinks(ref, expanded)
+                    ?.let { groupLinksByFid(it) } ?: emptyMap()
+            },
+            refresh = { fid ->
+                val entry = expanded.firstOrNull { it.fid == fid }
+                if (entry == null) null
+                else {
+                    val p = providerFor(ref.kind)
+                    try {
+                        p.getShareDownloadLinks(ref, listOf(entry)).firstOrNull()?.downloadUrl
+                    } finally {
+                        syncCredential(ref.kind, p)
+                    }
+                }
+            }
+        )
+        historyStore.addHistory(HistoryItem(item.raw, item.raw.take(80), ref.kind, System.currentTimeMillis()))
+        _history.value = historyStore.history()
+        return count
+    }
+
+    private suspend fun enqueueBatchGitHub(item: BatchItem, opts: TaskEnqueueOptions): Int {
+        val cached = batchGhBoards[item.id]
+        val board = cached ?: withContext(Dispatchers.IO) {
+            GitHubCenter.load(item.raw, settingsStore.githubToken, useMirrors = settingsStore.githubAccel)
+        }.also { batchGhBoards[item.id] = it }
+        val accel = settingsStore.githubAccel
+        val st = _gitHub.value.copy(accel = accel, abiFilter = settingsStore.githubAbiFilter)
+        val single = board.single
+        if (single != null) {
+            val cands = GitHubCenter.candidates(single.directUrl, accel)
+            enqueueGitHub(
+                name = single.fileName.ifEmpty { single.directUrl.substringAfterLast('/') },
+                origin = single.directUrl,
+                candidates = cands,
+                size = board.sizeHint,
+                sha256 = "",
+                options = opts
+            )
+            return 1
+        }
+        if (board.releases.isEmpty()) throw PanApiException("该仓库没有发布 Release 附件")
+        val relIdx = item.ghReleaseIndex.coerceIn(0, board.releases.lastIndex)
+        val relBoard = board.copy(releaseIndex = relIdx)
+        val selectedIds = item.ghSelectedIds.toSet()
+        var chosen = relBoard.assets.filter { it.id in selectedIds }
+        if (chosen.isEmpty() && !item.ghHasManualSelection) {
+            val defaults = defaultGitHubSelection(relBoard, st)
+            chosen = relBoard.assets.filter { it.id in defaults }
+        }
+        if (chosen.isEmpty()) throw PanApiException("请先展开该 GitHub 链接并勾选要下载的附件")
+        chosen.forEach { asset ->
+            val cands = GitHubCenter.candidates(asset.url, accel)
+            enqueueGitHub(
+                name = asset.name,
+                origin = asset.url,
+                candidates = cands,
+                size = asset.size,
+                sha256 = asset.sha256,
+                options = opts
+            )
+        }
+        return chosen.size
+    }
+
+    private suspend fun enqueueBatchDirect(item: BatchItem, opts: TaskEnqueueOptions): Int {
+        val raw = item.raw.trim()
+        val lower = raw.lowercase()
+        if (lower.startsWith("ftp://") || lower.startsWith("sftp://")) {
+            val ep = RemoteUrl.parse(raw) ?: throw PanApiException("远程地址格式不正确：${raw.take(60)}")
+            val user = settingsStore.remoteUser(ep.scheme)
+            val pass = settingsStore.remotePass(ep.scheme)
+            val fixed = RemoteUrl.withCredentials(raw, user, pass)
+            val path = ep.path.trimEnd('/')
+            var name = path.substringAfterLast('/')
+            if (name.isBlank()) name = "remote-${System.currentTimeMillis()}"
+            val kind = if (ep.scheme == "sftp") PanKind.Sftp else PanKind.Ftp
+            downloadManager.enqueue(
+                DownloadTask(
+                    id = UUID.randomUUID().toString(),
+                    name = name,
+                    url = fixed,
+                    referer = "",
+                    size = 0L,
+                    panKind = kind,
+                    fid = fixed,
+                    headers = emptyMap(),
+                    headerRefresher = { emptyMap() }
+                ).withOptions(opts)
+            )
+            historyStore.addHistory(HistoryItem(raw, name, kind, System.currentTimeMillis()))
+            _history.value = historyStore.history()
+            return 1
+        }
+        val name = fileNameOf(raw)
+        enqueueDirect(name = name, url = raw, size = 0L, referer = "", userAgent = "", options = opts)
+        historyStore.addHistory(HistoryItem(raw, name, PanKind.Direct, System.currentTimeMillis()))
+        _history.value = historyStore.history()
+        return 1
+    }
+
     private fun snapshotFile(): File =
         File(AppContext.app.getExternalFilesDir(null) ?: AppContext.app.filesDir, "gezi_tasks_snapshot.json")
 
@@ -2283,6 +2884,14 @@ class GeZiViewModel(app: Application) : AndroidViewModel(app) {
         _xunleiAutoRetry.value = settingsStore.xunleiAutoRetry
         _taskSortMode.value = settingsStore.taskSortMode
         _sizeBase.value = settingsStore.sizeBase
+        _classifyCategories.value = settingsStore.classifyCategorySet()
+        _batchConcurrent.value = settingsStore.batchConcurrent
+        _batchThreads.value = settingsStore.batchThreads
+        _batchConnections.value = settingsStore.batchConnections
+        _batchDownloadDir.value = settingsStore.batchDownloadDir
+        _batchAutoClassify.value = settingsStore.batchAutoClassify
+        _batchCategories.value = settingsStore.batchCategories
+        _batchItems.value = loadBatchItems()
         _clipPromptEnabled.value = settingsStore.clipPromptEnabled
         _clipPromptAll.value = settingsStore.clipPromptAll
         _clipPromptPan.value = settingsStore.clipPromptPan

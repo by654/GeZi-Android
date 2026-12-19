@@ -1,5 +1,7 @@
 package com.gezi.downloader.ui.screen
 
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -24,6 +26,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -37,7 +40,11 @@ import com.gezi.downloader.shareFile
 import com.gezi.downloader.store.MAX_CHUNK_THREADS
 import com.gezi.downloader.store.MAX_CONCURRENT_TASKS
 import com.gezi.downloader.ui.GeZiViewModel
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.compose.runtime.DisposableEffect
 import com.gezi.downloader.ui.component.*
+import com.gezi.downloader.ui.overlay.OverlayPermission
 import com.gezi.downloader.ui.theme.GeZiDimen
 import com.gezi.downloader.ui.theme.geziColors
 import kotlinx.coroutines.launch
@@ -78,6 +85,7 @@ fun SettingsScreen(vm: GeZiViewModel) {
     val clipGitHub by vm.clipPromptGitHub.collectAsState()
     val clipDirect by vm.clipPromptDirect.collectAsState()
     val autoResume by vm.autoResumeOnLaunch.collectAsState()
+    val classifyCats by vm.classifyCategories.collectAsState()
 
     var threadPan by remember { mutableStateOf<PanKind?>(null) }
     var showDirPicker by remember { mutableStateOf(false) }
@@ -186,6 +194,8 @@ fun SettingsScreen(vm: GeZiViewModel) {
                         onStrictVerify = vm::setStrictVerify,
                         autoClassify = autoClassify,
                         onAutoClassify = vm::setAutoClassify,
+                        categories = classifyCats,
+                        onCategories = vm::setClassifyCategories,
                         conflictPolicy = conflictPolicy,
                         onConflictPolicy = vm::setConflictPolicy,
                         keepDays = keepDays,
@@ -662,6 +672,8 @@ private fun StorageCard(
     onStrictVerify: (Boolean) -> Unit,
     autoClassify: Boolean,
     onAutoClassify: (Boolean) -> Unit,
+    categories: Set<String>,
+    onCategories: (Set<String>) -> Unit,
     conflictPolicy: Int,
     onConflictPolicy: (Int) -> Unit,
     keepDays: Int,
@@ -705,6 +717,24 @@ private fun StorageCard(
             hint = "下载完成后按类型移到「视频 / 音频 / 图片 / 文档 / 安装包 / 压缩包」子文件夹；移动失败保持原位。"
         ) {
             GeZiCheckBox(autoClassify, onAutoClassify, "下载完成后按类型归档")
+        }
+
+        SettingsRow(
+            label = "分类文件夹",
+            hint = "勾选需要自动归类的分类；缺失的分类文件夹会在下载完成时自动创建。批量下载默认跟随这里的设置，也可在批量页单独指定。"
+        ) {
+            Row(
+                Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                listOf("视频", "音频", "图片", "文档", "安装包", "压缩包").forEach { cat ->
+                    SelectChip(cat, cat in categories, {
+                        val next = categories.toMutableSet()
+                        if (cat in next) next.remove(cat) else next.add(cat)
+                        onCategories(next)
+                    })
+                }
+            }
         }
 
         SettingsRow(
@@ -1133,12 +1163,56 @@ private fun ClipPromptCard(
     onGitHub: (Boolean) -> Unit,
     onDirect: (Boolean) -> Unit
 ) {
+    val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+    var granted by remember { mutableStateOf(OverlayPermission.canDraw(context)) }
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                granted = OverlayPermission.canDraw(context)
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+    val permissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) {
+        granted = OverlayPermission.canDraw(context)
+    }
+    fun requestPermission() {
+        runCatching { permissionLauncher.launch(OverlayPermission.requestIntent(context)) }
+            .onFailure { OverlayPermission.request(context) }
+    }
+
     SettingsCardContainer(title = "悬浮窗链接检测", icon = Icons.Filled.Link) {
+        if (enabled && !granted) {
+            SettingsRow(
+                label = "悬浮窗权限未授予",
+                hint = "系统悬浮窗需要「显示在其他应用的上层」权限，否则检测到链接时无法弹出悬浮窗。点击右侧按钮前往授权；未授权时仅在应用内顶部显示询问卡片。"
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("未授权", fontSize = 12.sp, color = geziColors.warning, fontWeight = FontWeight.SemiBold)
+                    Spacer(Modifier.width(8.dp))
+                    SecondaryButton("去授权", { requestPermission() })
+                }
+            }
+        } else if (granted) {
+            SettingsRow(
+                label = "悬浮窗权限",
+                hint = "已授予「显示在其他应用的上层」权限，检测到链接时会使用系统悬浮窗显示询问。"
+            ) {
+                Text("已授权", fontSize = 12.sp, color = geziColors.success, fontWeight = FontWeight.SemiBold)
+            }
+        }
         SettingsRow(
             label = "检测到链接时询问",
-            hint = "应用在前台时检测剪贴板，若发现可下载的链接，会在顶部弹出悬浮提示，询问是否立即下载。"
+            hint = "应用在前台或回到应用时检测剪贴板，若发现可下载的链接，会在顶部弹出悬浮询问，询问是否立即下载（需悬浮窗权限）。"
         ) {
-            GeZiCheckBox(enabled, onEnabled, "启用链接检测悬浮窗")
+            GeZiCheckBox(enabled, { checked ->
+                onEnabled(checked)
+                if (checked && !OverlayPermission.canDraw(context)) requestPermission()
+            }, "启用链接检测悬浮窗")
         }
         if (enabled) {
             SettingsRow(
@@ -1181,7 +1255,7 @@ private fun BrowserSearchCard(
 
         SettingsRow(
             label = "自定义搜索模板",
-            hint = "选择「自定义」时生效，用 %s 代表搜索词，例如 https://www.bing.com/search?q=%s"
+            hint = "选择「自定义」时生效，用 %s 代表搜索词，例如 https://search.example.com/search?q=%s"
         ) {
             SecondaryButton("修改模板", {
                 templateInput = customUrl
@@ -1234,7 +1308,7 @@ private fun BrowserSearchCard(
                 value = templateInput,
                 onValueChange = { templateInput = it },
                 modifier = Modifier.fillMaxWidth(),
-                placeholder = "https://www.bing.com/search?q=%s"
+                placeholder = "https://search.example.com/search?q=%s"
             )
             Spacer(Modifier.height(14.dp))
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {

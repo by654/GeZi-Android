@@ -166,8 +166,8 @@ class SettingsStore(context: Context) {
         set(v) = prefs.edit().putString("search_engine", v).apply()
 
     var customSearchUrl: String
-        get() = prefs.getString("custom_search_url", "https://www.baidu.com/s?wd=%s")
-            ?: "https://www.baidu.com/s?wd=%s"
+        get() = prefs.getString("custom_search_url", "https://search.example.com/search?q=%s")
+            ?: "https://search.example.com/search?q=%s"
         set(v) = prefs.edit().putString("custom_search_url", v.trim()).apply()
 
     var browserDesktopUa: Boolean
@@ -210,6 +210,50 @@ class SettingsStore(context: Context) {
         get() = prefs.getString("classify_categories", "视频,音频,图片,文档,安装包,压缩包")
             ?: "视频,音频,图片,文档,安装包,压缩包"
         set(v) = prefs.edit().putString("classify_categories", v).apply()
+
+    var browserBookmarksJson: String
+        get() = prefs.getString("browser_bookmarks", "[]") ?: "[]"
+        set(v) = prefs.edit().putString("browser_bookmarks", v).apply()
+
+    var browserHistoryJson: String
+        get() = prefs.getString("browser_history", "[]") ?: "[]"
+        set(v) = prefs.edit().putString("browser_history", v).apply()
+
+    var browserNoImage: Boolean
+        get() = prefs.getBoolean("browser_no_image", false)
+        set(v) = prefs.edit().putBoolean("browser_no_image", v).apply()
+
+    var browserDarkPages: Boolean
+        get() = prefs.getBoolean("browser_dark_pages", false)
+        set(v) = prefs.edit().putBoolean("browser_dark_pages", v).apply()
+
+    var batchItemsJson: String
+        get() = prefs.getString("batch_items", "[]") ?: "[]"
+        set(v) = prefs.edit().putString("batch_items", v).apply()
+
+    var batchConcurrent: Int
+        get() = prefs.getInt("batch_concurrent", 0).coerceIn(0, MAX_CONCURRENT_TASKS)
+        set(v) = prefs.edit().putInt("batch_concurrent", v.coerceIn(0, MAX_CONCURRENT_TASKS)).apply()
+
+    var batchThreads: Int
+        get() = prefs.getInt("batch_threads", 0).coerceIn(0, MAX_CHUNK_THREADS)
+        set(v) = prefs.edit().putInt("batch_threads", v.coerceIn(0, MAX_CHUNK_THREADS)).apply()
+
+    var batchConnections: Int
+        get() = prefs.getInt("batch_connections", 0).coerceIn(0, MAX_CHUNK_THREADS)
+        set(v) = prefs.edit().putInt("batch_connections", v.coerceIn(0, MAX_CHUNK_THREADS)).apply()
+
+    var batchDownloadDir: String
+        get() = prefs.getString("batch_download_dir", "") ?: ""
+        set(v) = prefs.edit().putString("batch_download_dir", v.trim()).apply()
+
+    var batchAutoClassify: Int
+        get() = prefs.getInt("batch_auto_classify", -1).coerceIn(-1, 1)
+        set(v) = prefs.edit().putInt("batch_auto_classify", v.coerceIn(-1, 1)).apply()
+
+    var batchCategories: String
+        get() = prefs.getString("batch_categories", "") ?: ""
+        set(v) = prefs.edit().putString("batch_categories", v.trim()).apply()
 
     fun classifyCategorySet(): Set<String> =
         classifyCategories.split(',').map { it.trim() }.filter { it.isNotEmpty() }.toSet()

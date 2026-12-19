@@ -69,6 +69,13 @@ object TaskStore {
                         .put("relativeDir", t.relativeDir)
                         .put("segmentView", t.segmentView)
                         .put("resumable", t.resumable)
+                        .put("threadsOverride", t.threadsOverride)
+                        .put("connectionsOverride", t.connectionsOverride)
+                        .put("downloadDirOverride", t.downloadDirOverride)
+                        .put("autoClassifyOverride", t.autoClassifyOverride)
+                        .put("classifyCategoriesOverride", t.classifyCategoriesOverride)
+                        .put("batchGroup", t.batchGroup)
+                        .put("batchConcurrent", t.batchConcurrent)
                         .put("state", s.state.name)
                         .put("downloaded", s.downloaded)
                         .put("savedPath", s.savedPath)
@@ -139,7 +146,14 @@ object TaskStore {
                     maxSpeedKB = o.optInt("maxSpeedKB", 0),
                     relativeDir = o.optString("relativeDir"),
                     segmentView = o.optBoolean("segmentView", false),
-                    resumable = o.optBoolean("resumable", true)
+                    resumable = o.optBoolean("resumable", true),
+                    threadsOverride = o.optInt("threadsOverride", 0),
+                    connectionsOverride = o.optInt("connectionsOverride", 0),
+                    downloadDirOverride = o.optString("downloadDirOverride"),
+                    autoClassifyOverride = o.optInt("autoClassifyOverride", -1),
+                    classifyCategoriesOverride = o.optString("classifyCategoriesOverride"),
+                    batchGroup = o.optString("batchGroup"),
+                    batchConcurrent = o.optInt("batchConcurrent", 0)
                 )
                 val state = runCatching { DownloadState.valueOf(o.optString("state", "Paused")) }
                     .getOrDefault(DownloadState.Paused)

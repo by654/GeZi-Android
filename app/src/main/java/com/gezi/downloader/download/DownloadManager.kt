@@ -427,6 +427,18 @@ class DownloadManager(private val context: Context) {
         }
 
 
+    private fun rootDirFor(task: DownloadTask): File {
+        val custom = task.downloadDirOverride.trim()
+        if (custom.isNotEmpty()) {
+            val dir = File(custom)
+            if (dir.exists() || dir.mkdirs()) {
+                if (dir.canWrite()) return dir
+            }
+            LogStore.w("Download", "任务自定义目录不可写，回退默认目录：$custom")
+        }
+        return downloadDir
+    }
+
     fun enqueue(task: DownloadTask) {
         if (runners.any { it.spec.id == task.id }) return
         val target = targetFileOf(task)
@@ -441,7 +453,7 @@ class DownloadManager(private val context: Context) {
             return
         }
         if (task.size > 0) {
-            val avail = runCatching { downloadDir.usableSpace }.getOrDefault(Long.MAX_VALUE)
+            val avail = runCatching { rootDirFor(task).usableSpace }.getOrDefault(Long.MAX_VALUE)
             if (avail < task.size) {
                 runner.state = DownloadState.Failed
                 runner.error = "磁盘空间不足：需要 ${task.size / 1024 / 1024} MB，可用 ${avail / 1024 / 1024} MB"
@@ -485,8 +497,12 @@ class DownloadManager(private val context: Context) {
         publish(force = true)
     }
 
-    private fun classifySubFor(fileName: String): String? {
-        val enabled = settings.classifyCategorySet()
+    private fun classifySubFor(fileName: String, task: DownloadTask? = null): String? {
+        val enabled = if (task != null && task.classifyCategoriesOverride.isNotBlank()) {
+            task.classifyCategoriesOverride.split(',').map { it.trim() }.filter { it.isNotEmpty() }.toSet()
+        } else {
+            settings.classifyCategorySet()
+        }
         val ext = fileName.substringAfterLast('.', "").lowercase()
         if (ext.isNotEmpty()) {
             for (rule in settings.customRules.split(',')) {
@@ -499,6 +515,12 @@ class DownloadManager(private val context: Context) {
         }
         val sub = classifySubOf(fileName) ?: return null
         return if (sub in enabled) sub else null
+    }
+
+    private fun autoClassifyFor(task: DownloadTask): Boolean = when (task.autoClassifyOverride) {
+        1 -> true
+        0 -> false
+        else -> settings.autoClassify
     }
 
     fun repairBrokenTasks(): Int {
@@ -665,11 +687,16 @@ class DownloadManager(private val context: Context) {
                                 LogStore.i("Download", "WiFi 已恢复，继续 $resumed 个任务")
                             }
                         }
-                        val running = runners.count { it.state == DownloadState.Running }
-                        if (running < limit) {
-                            runners.filter { it.state == DownloadState.Pending }
-                                .maxByOrNull { it.spec.priority }
-                                ?.start()
+                        val runningList = runners.filter { it.state == DownloadState.Running }
+                        if (runningList.size < limit) {
+                            val candidate = runners.filter { it.state == DownloadState.Pending }
+                                .sortedWith(compareByDescending<Runner> { it.spec.priority }.thenBy { it.spec.id })
+                                .firstOrNull { r ->
+                                    val g = r.spec.batchGroup
+                                    r.spec.batchConcurrent <= 0 || g.isEmpty() ||
+                                        runningList.count { it.spec.batchGroup == g } < r.spec.batchConcurrent
+                                }
+                            candidate?.start()
                         }
                     }
                     rebalanceConnections()
@@ -691,7 +718,7 @@ class DownloadManager(private val context: Context) {
 
 
     private fun targetFileOf(task: DownloadTask): File {
-        val root = downloadDir
+        val root = rootDirFor(task)
         val rel = sanitizeRelativeDir(task.relativeDir)
         val dir = if (rel.isEmpty()) root else File(root, rel).also { it.mkdirs() }
         var name = task.name.ifBlank { "download_${task.id.take(8)}" }
@@ -748,7 +775,12 @@ class DownloadManager(private val context: Context) {
     }
 
     private fun threadsFor(task: DownloadTask): Int {
-        val want = minOf(settings.threadsOf(task.panKind.name), settings.hddThreads)
+        var want = if (task.threadsOverride > 0) {
+            task.threadsOverride.coerceIn(1, MAX_CHUNK_THREADS)
+        } else {
+            minOf(settings.threadsOf(task.panKind.name), settings.hddThreads)
+        }
+        if (task.connectionsOverride > 0) want = minOf(want, task.connectionsOverride)
         return want.coerceIn(1, ConcurrencyBudget.perTaskWorkerMax)
     }
 
@@ -1373,9 +1405,10 @@ class DownloadManager(private val context: Context) {
             downloaded = file.length()
             speed = 0
 
-            if (settings.publicDownloads && settings.downloadDir.isEmpty()) {
+            val useAutoClassify = autoClassifyFor(spec)
+            if (settings.publicDownloads && settings.downloadDir.isEmpty() && spec.downloadDirOverride.isEmpty()) {
                 val rel = sanitizeRelativeDir(spec.relativeDir)
-                val cls = if (settings.autoClassify) classifySubFor(file.name) else null
+                val cls = if (useAutoClassify) classifySubFor(file.name, spec) else null
                 val sub = when {
                     rel.isNotEmpty() && cls != null -> "$rel/$cls"
                     rel.isNotEmpty() -> rel
@@ -1383,7 +1416,7 @@ class DownloadManager(private val context: Context) {
                 }
                 val public = PublicSaver.saveToPublic(context, file, file.name, sub)
                 if (public != null) savedPath = public
-            } else if (settings.autoClassify) {
+            } else if (useAutoClassify) {
                 val classified = classifyIntoSubdir(file)
                 if (classified != null) savedPath = classified.absolutePath
             }
@@ -1391,7 +1424,7 @@ class DownloadManager(private val context: Context) {
 
         private fun classifyIntoSubdir(file: File): File? {
             if (!file.exists()) return null
-            val sub = classifySubFor(file.name) ?: return null
+            val sub = classifySubFor(file.name, spec) ?: return null
             return try {
                 val dir = File(file.parentFile, sub)
                 if (!dir.exists() && !dir.mkdirs()) return null
@@ -1476,7 +1509,8 @@ class DownloadManager(private val context: Context) {
         @Volatile private var activeGate: SlowStartGate? = null
 
         fun applyGlobalCap(value: Int) {
-            val v = value.coerceIn(1, ConcurrencyBudget.perTaskWorkerMax)
+            val capOverride = if (spec.connectionsOverride > 0) spec.connectionsOverride else ConcurrencyBudget.perTaskWorkerMax
+            val v = value.coerceIn(1, minOf(ConcurrencyBudget.perTaskWorkerMax, capOverride))
             val old = globalCap
             globalCap = v
             val g = activeGate ?: return
@@ -1676,7 +1710,8 @@ class DownloadManager(private val context: Context) {
         private fun runChunkedDownload(targetFile: File, known: Long) {
             var raf: RandomAccessFile? = null
             try {
-                val effThreads = minOf(threadsFor(spec), globalCap.coerceAtLeast(1), ConcurrencyBudget.perTaskWorkerMax)
+                val connOverride = if (spec.connectionsOverride > 0) spec.connectionsOverride else MAX_CHUNK_THREADS
+                val effThreads = minOf(threadsFor(spec), globalCap.coerceAtLeast(1), ConcurrencyBudget.perTaskWorkerMax, connOverride)
                 val chunkSplitThreads = effThreads.coerceAtMost(ConcurrencyBudget.perTaskWorkerMax)
                 var chunks = ChunkSplitter.split(known, chunkSplitThreads)
                     .map { ResumeChunk(it.start, it.end, it.start) }

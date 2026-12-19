@@ -8,6 +8,7 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.webkit.WebView
 import androidx.fragment.app.FragmentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
@@ -20,6 +21,9 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
@@ -30,6 +34,8 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.gezi.downloader.download.DownloadState
 import com.gezi.downloader.ui.GeZiViewModel
+import com.gezi.downloader.ui.overlay.ClipOverlayController
+import com.gezi.downloader.ui.overlay.OverlayPermission
 import com.gezi.downloader.ui.screen.GeZiRoot
 import com.gezi.downloader.ui.theme.GeZiTheme
 import kotlinx.coroutines.Dispatchers
@@ -42,6 +48,7 @@ class MainActivity : FragmentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        WebView.setWebContentsDebuggingEnabled(true)
         handleShare(intent)
 
         setContent {
@@ -65,6 +72,30 @@ class MainActivity : FragmentActivity() {
                     ) {
                         launcher.launch(Manifest.permission.POST_NOTIFICATIONS)
                     }
+                }
+            }
+
+            val clipPrompt by vm.clipPromptLink.collectAsState()
+            val overlayOwner = LocalLifecycleOwner.current
+            var overlayTick by remember { mutableIntStateOf(0) }
+            DisposableEffect(overlayOwner) {
+                val observer = LifecycleEventObserver { _, event ->
+                    if (event == Lifecycle.Event.ON_RESUME) overlayTick++
+                }
+                overlayOwner.lifecycle.addObserver(observer)
+                onDispose { overlayOwner.lifecycle.removeObserver(observer) }
+            }
+            LaunchedEffect(clipPrompt, overlayTick) {
+                val link = clipPrompt
+                if (link != null && OverlayPermission.canDraw(this@MainActivity)) {
+                    ClipOverlayController.show(
+                        this@MainActivity.applicationContext,
+                        link,
+                        onAccept = { vm.acceptClipPrompt() },
+                        onDismiss = { vm.dismissClipPrompt() }
+                    )
+                } else {
+                    ClipOverlayController.hide()
                 }
             }
 
@@ -149,6 +180,11 @@ class MainActivity : FragmentActivity() {
                 onDispose { owner.lifecycle.removeObserver(observer) }
             }
         }
+    }
+
+    override fun onDestroy() {
+        ClipOverlayController.hide()
+        super.onDestroy()
     }
 
     override fun onNewIntent(intent: Intent) {

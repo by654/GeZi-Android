@@ -21,6 +21,7 @@ import androidx.compose.material.icons.filled.Cloud
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Link
+import androidx.compose.material.icons.filled.List
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.StarBorder
@@ -101,6 +102,13 @@ fun DownloadScreen(vm: GeZiViewModel) {
                     options = listOf("分享链接", "我的网盘", "直链"),
                     selectedIndex = mode,
                     onSelect = { vm.setMode(it) }
+                )
+                Spacer(Modifier.weight(1f))
+                SecondaryButton(
+                    "批量下载",
+                    { vm.requestPage(NavPage.Batch) },
+                    icon = Icons.Filled.List,
+                    contentPadding = 10.dp
                 )
             }
             Spacer(Modifier.height(12.dp))

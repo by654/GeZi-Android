@@ -21,6 +21,7 @@ import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.FormatListBulleted
 import androidx.compose.material.icons.filled.Language
+import androidx.compose.material.icons.filled.List
 import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Settings
@@ -38,6 +39,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.unit.sp
@@ -49,6 +51,7 @@ import com.gezi.downloader.core.PanKind
 import com.gezi.downloader.download.DownloadState
 import com.gezi.downloader.ui.GeZiViewModel
 import com.gezi.downloader.ui.component.*
+import com.gezi.downloader.ui.overlay.OverlayPermission
 import com.gezi.downloader.ui.theme.GeZiDimen
 import com.gezi.downloader.ui.theme.geziColors
 import kotlinx.coroutines.delay
@@ -56,6 +59,7 @@ import kotlinx.coroutines.launch
 
 enum class NavPage(val label: String, val icon: ImageVector) {
     Download("下载", Icons.Filled.Download),
+    Batch("批量", Icons.Filled.List),
     Tasks("任务", Icons.Filled.FormatListBulleted),
     GitHub("GitHub", Icons.Filled.Cloud),
     Browser("浏览器", Icons.Filled.Language),
@@ -71,6 +75,7 @@ fun GeZiRoot(vm: GeZiViewModel, initialPage: String? = null) {
         mutableStateOf(
             when (initialPage?.lowercase()) {
                 "tasks" -> NavPage.Tasks
+                "batch" -> NavPage.Batch
                 "github" -> NavPage.GitHub
                 "browser" -> NavPage.Browser
                 "files" -> NavPage.Files
@@ -195,7 +200,7 @@ fun GeZiRoot(vm: GeZiViewModel, initialPage: String? = null) {
             }
         }
 
-        if (clipPrompt != null) {
+        if (clipPrompt != null && !OverlayPermission.canDraw(LocalContext.current)) {
             Box(
                 Modifier
                     .align(Alignment.TopCenter)
@@ -267,6 +272,7 @@ private fun PageContent(vm: GeZiViewModel, page: NavPage) {
     ) { current ->
         when (current) {
             NavPage.Download -> DownloadScreen(vm)
+            NavPage.Batch -> BatchScreen(vm)
             NavPage.Tasks -> TasksScreen(vm)
             NavPage.GitHub -> GitHubScreen(vm)
             NavPage.Files -> FilesScreen(vm)

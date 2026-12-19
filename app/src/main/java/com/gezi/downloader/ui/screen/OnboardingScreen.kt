@@ -1653,9 +1653,9 @@ private fun Page5Behavior(
     )
     val pct = 28 + (progress * 68).toInt()
     val demo = when (demoLink) {
-        "github" -> Triple("检测到 GitHub 链接，是否下载？", "github.com/by654/GeZi-Android", "github")
-        "direct" -> Triple("检测到直链，是否下载？", "https://example.com/app-arm64.apk", "direct")
-        else -> Triple("检测到链接，是否下载？", "pan.quark.cn/s/b05d0d6c3ae0", "pan")
+        "github" -> Triple("检测到 GitHub 链接，是否下载？", "github.example.com/demo/app", "github")
+        "direct" -> Triple("检测到直链，是否下载？", "https://download.example.com/demo-arm64.apk", "direct")
+        else -> Triple("检测到链接，是否下载？", "pan.example.com/s/DEMO-0000", "pan")
     }
     val allowed = clipAllowed(demo.third)
     val clipCount = listOf(clipPan, clipGitHub, clipDirect).count { it }

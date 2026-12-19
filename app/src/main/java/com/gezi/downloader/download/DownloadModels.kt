@@ -41,7 +41,14 @@ data class DownloadTask(
     val maxSpeedKB: Int = 0,
     val relativeDir: String = "",
     val segmentView: Boolean = false,
-    val resumable: Boolean = true
+    val resumable: Boolean = true,
+    val threadsOverride: Int = 0,
+    val connectionsOverride: Int = 0,
+    val downloadDirOverride: String = "",
+    val autoClassifyOverride: Int = -1,
+    val classifyCategoriesOverride: String = "",
+    val batchGroup: String = "",
+    val batchConcurrent: Int = 0
 )
 
 data class DownloadProgress(

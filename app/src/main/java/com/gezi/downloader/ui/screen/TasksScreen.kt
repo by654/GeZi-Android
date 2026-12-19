@@ -370,7 +370,8 @@ private fun TaskCard(
                     IconActionButton(Icons.Filled.PlayArrow, onResume, contentDescription = "继续")
                 DownloadState.Failed, DownloadState.Canceled ->
                     IconActionButton(Icons.Filled.Refresh, onRetry, contentDescription = "重试")
-                DownloadState.Completed -> Unit
+                DownloadState.Completed ->
+                    IconActionButton(Icons.Filled.PlayArrow, onOpen, contentDescription = "打开文件")
             }
 
             Box {
@@ -530,7 +531,31 @@ private fun TaskCard(
                 if (seg) SegmentDetail(info) else TaskDetail(info)
             }
             Spacer(Modifier.height(8.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(
+                Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                when (state) {
+                    DownloadState.Completed -> {
+                        if (info.filePath.isNotEmpty()) {
+                            GhostButton("打开文件", onOpen)
+                            GhostButton("分享文件", onShare)
+                        }
+                    }
+                    DownloadState.Running, DownloadState.Pending -> {
+                        GhostButton("暂停", onPause)
+                        GhostButton("取消任务", onCancel, tint = colors.danger)
+                    }
+                    DownloadState.Paused -> {
+                        GhostButton("继续", onResume)
+                        GhostButton("移除", onRemove, tint = colors.danger)
+                    }
+                    DownloadState.Failed, DownloadState.Canceled -> {
+                        GhostButton("重试", onRetry)
+                        GhostButton("移除", onRemove, tint = colors.danger)
+                    }
+                }
                 GhostButton("复制直链", onCopyLink)
             }
         }

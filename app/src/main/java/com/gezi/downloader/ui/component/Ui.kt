@@ -462,6 +462,36 @@ fun AppTextField(
 }
 
 @Composable
+fun SelectChip(
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val colors = geziColors
+    Box(
+        modifier = modifier
+            .clip(RoundedCornerShape(GeZiDimen.badgeRadius))
+            .background(if (selected) colors.textPrimary else colors.surfaceSunken)
+            .border(1.dp, if (selected) colors.textPrimary else colors.border, RoundedCornerShape(GeZiDimen.badgeRadius))
+            .clickable {
+                SoundFx.click()
+                onClick()
+            }
+            .padding(horizontal = 10.dp, vertical = 6.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(
+            label,
+            fontSize = 11.5.sp,
+            color = if (selected) colors.surface else colors.textSecondary,
+            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+            maxLines = 1
+        )
+    }
+}
+
+@Composable
 fun GeZiCheckBox(
     checked: Boolean,
     onCheckedChange: (Boolean) -> Unit,
