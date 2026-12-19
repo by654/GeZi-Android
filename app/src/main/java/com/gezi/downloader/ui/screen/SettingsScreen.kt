@@ -70,6 +70,12 @@ fun SettingsScreen(vm: GeZiViewModel) {
     val browserDesktopUa by vm.browserDesktopUa.collectAsState()
     val wifiOnly by vm.wifiOnlyDownload.collectAsState()
     val xunleiAutoRetry by vm.xunleiAutoRetry.collectAsState()
+    val sizeBase by vm.sizeBase.collectAsState()
+    val clipEnabled by vm.clipPromptEnabled.collectAsState()
+    val clipAll by vm.clipPromptAll.collectAsState()
+    val clipPan by vm.clipPromptPan.collectAsState()
+    val clipGitHub by vm.clipPromptGitHub.collectAsState()
+    val clipDirect by vm.clipPromptDirect.collectAsState()
 
     var threadPan by remember { mutableStateOf<PanKind?>(null) }
     var showDirPicker by remember { mutableStateOf(false) }
@@ -104,10 +110,10 @@ fun SettingsScreen(vm: GeZiViewModel) {
             val showPlayer = matches("播放", "播放器", "视频")
             val showRepair = matches("修复", "失败", "断点")
             val showStorage = matches("存储", "目录", "清理", "校验", "分类", "冲突", "保留", "文件")
-            val showAppearance = matches("外观", "主题", "音效", "配色", "颜色", "深色", "浅色")
+            val showAppearance = matches("外观", "主题", "音效", "配色", "颜色", "深色", "浅色", "进制", "大小", "单位", "KiB", "KiB/MiB")
             val showBrowser = matches("浏览器", "搜索", "引擎", "UA", "桌面")
             val showAdvanced = matches("隐私", "通知", "语言", "应用锁", "PIN", "归档", "规则", "快照", "统计", "订阅", "备份", "导入", "导出", "重置", "恢复默认", "后台", "解锁")
-            val showBackground = matches("后台", "剪贴板", "日志", "调试")
+            val showBackground = matches("后台", "剪贴板", "日志", "调试", "悬浮窗", "链接", "通知", "检测", "GitHub", "直链", "网盘")
             val anyMatch = showNetwork || showLinkPool || showPlayer || showRepair ||
                 showStorage || showAppearance || showBrowser || showAdvanced || showBackground
             if (!anyMatch && q.isNotEmpty()) {
@@ -187,7 +193,7 @@ fun SettingsScreen(vm: GeZiViewModel) {
                     Spacer(Modifier.height(12.dp))
                 }
                 if (showAppearance) {
-                    AppearanceCard(themeMode, uiSound, { vm.setThemeMode(it) }, { vm.setUiSound(it) })
+                    AppearanceCard(themeMode, sizeBase, uiSound, { vm.setThemeMode(it) }, { vm.setSizeBase(it) }, { vm.setUiSound(it) })
                     Spacer(Modifier.height(12.dp))
                 }
                 if (showBrowser) {
@@ -220,6 +226,19 @@ fun SettingsScreen(vm: GeZiViewModel) {
                                 vm.toast("请先导出日志")
                             }
                         }
+                    )
+                    Spacer(Modifier.height(12.dp))
+                    ClipPromptCard(
+                        enabled = clipEnabled,
+                        all = clipAll,
+                        pan = clipPan,
+                        github = clipGitHub,
+                        direct = clipDirect,
+                        onEnabled = vm::setClipPromptEnabled,
+                        onAll = vm::setClipPromptAll,
+                        onPan = vm::setClipPromptPan,
+                        onGitHub = vm::setClipPromptGitHub,
+                        onDirect = vm::setClipPromptDirect
                     )
                 }
             }
@@ -728,8 +747,10 @@ private fun StorageCard(
 @Composable
 private fun AppearanceCard(
     themeMode: Int,
+    sizeBase: Int,
     uiSound: Boolean,
     onChange: (Int) -> Unit,
+    onSizeBase: (Int) -> Unit,
     onSoundChange: (Boolean) -> Unit
 ) {
     val colors = geziColors
@@ -747,6 +768,27 @@ private fun AppearanceCard(
                 selectedIndex = themeMode,
                 onSelect = onChange
             )
+        }
+
+        SettingsRow(
+            label = "任务大小进制",
+            hint = "仅影响任务列表、任务详情、下载进度与通知里的大小显示；网盘文件大小始终按 1024 进制显示。"
+        ) {
+            Column {
+                Segmented(
+                    options = listOf("1024 进制", "1000 进制", "1024 进制 (iB)"),
+                    selectedIndex = sizeBase,
+                    onSelect = onSizeBase
+                )
+                Spacer(Modifier.height(6.dp))
+                TertiaryText(
+                    when (sizeBase) {
+                        1 -> "示例：1,000,000 字节 = 1.00 MB"
+                        2 -> "示例：1,048,576 字节 = 1.00 MiB"
+                        else -> "示例：1,048,576 字节 = 1.00 MB"
+                    }
+                )
+            }
         }
 
         SettingsRow(label = "界面音效", hint = "按钮点击、解析完成、下载完成与失败时的提示音。") {
@@ -853,7 +895,7 @@ private fun BackgroundCard(
         SettingsRow(
             label = "日志",
             hint = if (diagnostic.isEmpty())
-                "登录、取链、下载与用户操作全部记在 gezi.log 一个文件里，便于排查问题。"
+                "登录、取链、任务事件与异常操作记在精简后的 gezi.log 里（正常下载期间不刷日志，重试/换链等会写清楚），便于排查问题。"
             else diagnostic
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -979,13 +1021,14 @@ private fun AdvancedCard(vm: GeZiViewModel) {
         }
 
         SettingsRow(
-            label = "设置备份",
-            hint = "导出/导入全部设置（不含应用锁 PIN 与网盘登录）；文件位于应用外部目录 gezi_settings_backup.json。"
+            label = "完整数据备份",
+            hint = "导出/导入除下载任务外的全部数据：设置、网盘登录账号、解析历史、收藏、排序方式、GitHub 设置等。" +
+                "使用自定义编码压缩并带签名校验，被篡改的备份会被拒绝导入。文件位于应用外部目录 gezi_full_backup.gzbk。"
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                SecondaryButton("导出设置", vm::exportSettings)
+                SecondaryButton("导出全部", vm::exportAllBackup)
                 Spacer(Modifier.width(6.dp))
-                SecondaryButton("导入设置", vm::importSettings)
+                SecondaryButton("导入全部", vm::importAllBackup)
             }
         }
 
@@ -1064,6 +1107,42 @@ private fun AdvancedCard(vm: GeZiViewModel) {
     }
 }
 
+
+@Composable
+private fun ClipPromptCard(
+    enabled: Boolean,
+    all: Boolean,
+    pan: Boolean,
+    github: Boolean,
+    direct: Boolean,
+    onEnabled: (Boolean) -> Unit,
+    onAll: (Boolean) -> Unit,
+    onPan: (Boolean) -> Unit,
+    onGitHub: (Boolean) -> Unit,
+    onDirect: (Boolean) -> Unit
+) {
+    SettingsCardContainer(title = "悬浮窗链接检测", icon = Icons.Filled.Link) {
+        SettingsRow(
+            label = "检测到链接时询问",
+            hint = "应用在前台时检测剪贴板，若发现可下载的链接，会在顶部弹出悬浮提示，询问是否立即下载。"
+        ) {
+            GeZiCheckBox(enabled, onEnabled, "启用链接检测悬浮窗")
+        }
+        if (enabled) {
+            SettingsRow(
+                label = "生效类型（可多选）",
+                hint = "勾选「全部有效链接」时忽略下面的细分类型；全部不勾选则不会弹出提示。"
+            ) {
+                Column {
+                    GeZiCheckBox(all, onAll, "全部有效链接")
+                    GeZiCheckBox(pan, onPan, "网盘分享链接有效（夸克 / UC / 阿里 / 迅雷）")
+                    GeZiCheckBox(github, onGitHub, "GitHub 链接和仓库名有效（owner/repo）")
+                    GeZiCheckBox(direct, onDirect, "直链有效（HTTP / HTTPS / FTP / SFTP）")
+                }
+            }
+        }
+    }
+}
 
 @Composable
 private fun BrowserSearchCard(

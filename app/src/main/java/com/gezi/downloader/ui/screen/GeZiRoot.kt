@@ -105,6 +105,17 @@ fun GeZiRoot(vm: GeZiViewModel, initialPage: String? = null) {
     }
 
     val message by vm.message.collectAsState()
+    val clipPrompt by vm.clipPromptLink.collectAsState()
+    val browserScrolling by vm.browserScrolling.collectAsState()
+
+    val pageRequest by vm.pageRequest.collectAsState()
+    LaunchedEffect(pageRequest) {
+        val target = pageRequest
+        if (target != null) {
+            page = target
+            vm.consumePageRequest()
+        }
+    }
 
     val browserRequest by vm.browserRequest.collectAsState()
     LaunchedEffect(browserRequest) {
@@ -122,7 +133,7 @@ fun GeZiRoot(vm: GeZiViewModel, initialPage: String? = null) {
     }
 
     BoxWithConstraints(Modifier.fillMaxSize().background(colors.appBg)) {
-        val wide = maxWidth >= 720.dp
+        val wide = maxWidth >= 720.dp || (maxWidth >= 560.dp && maxWidth > maxHeight)
         if (wide) {
             Row(Modifier.fillMaxSize().systemBarsPadding()) {
                 Box(Modifier.zIndex(4f)) {
@@ -136,6 +147,7 @@ fun GeZiRoot(vm: GeZiViewModel, initialPage: String? = null) {
         } else {
             ModalNavigationDrawer(
                 drawerState = drawerState,
+                gesturesEnabled = !(page == NavPage.Browser && browserScrolling),
                 drawerContent = {
                     ModalDrawerSheet(
                         drawerContainerColor = colors.surface,
@@ -173,6 +185,37 @@ fun GeZiRoot(vm: GeZiViewModel, initialPage: String? = null) {
                     Box(Modifier.weight(1f)) {
                         PageContent(vm, page)
                     }
+                }
+            }
+        }
+
+        if (clipPrompt != null) {
+            Box(
+                Modifier
+                    .align(Alignment.TopCenter)
+                    .statusBarsPadding()
+                    .padding(top = 10.dp, start = 12.dp, end = 12.dp)
+                    .widthIn(max = 480.dp)
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(colors.surface)
+                    .then(Modifier),
+                contentAlignment = Alignment.Center
+            ) {
+                Row(
+                    Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    GeZiLogo(size = 36.dp)
+                    Spacer(Modifier.width(10.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text("检测到链接，是否下载？", fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold, color = colors.textPrimary)
+                        TertiaryText(clipPrompt ?: "", Modifier.padding(top = 2.dp), maxLines = 1)
+                    }
+                    Spacer(Modifier.width(8.dp))
+                    GhostButton("忽略", { vm.dismissClipPrompt() })
+                    Spacer(Modifier.width(4.dp))
+                    SolidButton("下载", { vm.acceptClipPrompt() })
                 }
             }
         }
@@ -240,8 +283,9 @@ private fun Sidebar(vm: GeZiViewModel, current: NavPage, onSelect: (NavPage) -> 
         PanKind.driveKinds.mapNotNull { k -> accounts.firstOrNull { it.kind == k } }
     }
 
-    LaunchedEffect(accounts) {
-        shownAccounts.forEach { vm.loadSpace(it.kind) }
+    val shownKinds = shownAccounts.map { it.kind }
+    LaunchedEffect(shownKinds) {
+        shownKinds.forEach { vm.loadSpace(it) }
     }
 
     val scrollState = rememberScrollState()
@@ -252,20 +296,10 @@ private fun Sidebar(vm: GeZiViewModel, current: NavPage, onSelect: (NavPage) -> 
             .fillMaxHeight()
             .background(colors.surface)
     ) {
-        val viewportHeight = maxHeight
-
         Column(Modifier.fillMaxSize()) {
             Column(Modifier.padding(start = 16.dp, end = 12.dp, top = 22.dp, bottom = 14.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Box(
-                        Modifier
-                            .size(30.dp)
-                            .clip(RoundedCornerShape(9.dp))
-                            .background(colors.textPrimary),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text("鸽", color = colors.surface, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
-                    }
+                    GeZiLogo(size = 32.dp)
                     Spacer(Modifier.width(10.dp))
                     Column {
                         Text(
@@ -328,27 +362,7 @@ private fun Sidebar(vm: GeZiViewModel, current: NavPage, onSelect: (NavPage) -> 
             }
         }
 
-        val max = scrollState.maxValue
-        if (max > 0) {
-            val viewportPx = with(androidx.compose.ui.platform.LocalDensity.current) {
-                viewportHeight.toPx()
-            }
-            val total = max + viewportPx
-            val thumbFraction = (viewportPx / total).coerceIn(0.08f, 1f)
-            val offsetFraction = if (max == 0) 0f else scrollState.value / max.toFloat()
-            val thumbHeight = viewportHeight * thumbFraction
-            val offsetY = (viewportHeight - thumbHeight) * offsetFraction
-            Box(
-                Modifier
-                    .align(Alignment.TopEnd)
-                    .padding(vertical = 8.dp, horizontal = 2.dp)
-                    .offset(y = offsetY)
-                    .width(3.dp)
-                    .height(thumbHeight)
-                    .clip(RoundedCornerShape(2.dp))
-                    .background(colors.textTertiary.copy(alpha = 0.45f))
-            )
-        }
+
     }
 }
 

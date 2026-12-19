@@ -7,15 +7,22 @@ import android.webkit.WebResourceRequest
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.*
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowBack
+import androidx.compose.material.icons.filled.ArrowForward
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
 import androidx.compose.ui.viewinterop.AndroidView
@@ -80,6 +87,10 @@ fun BrowserScreen(vm: GeZiViewModel) {
         if (uaApplied) target.reload() else uaApplied = true
     }
 
+    DisposableEffect(Unit) {
+        onDispose { vm.setBrowserScrolling(false) }
+    }
+
     Column(Modifier.fillMaxSize().background(shellBg)) {
         Column(
             Modifier
@@ -88,6 +99,8 @@ fun BrowserScreen(vm: GeZiViewModel) {
                 .background(shellBg)
                 .padding(start = 8.dp, end = 12.dp, top = 8.dp, bottom = 4.dp)
         ) {
+            BoxWithConstraints(Modifier.fillMaxWidth()) {
+            val narrowBar = maxWidth < 430.dp
             Row(verticalAlignment = Alignment.CenterVertically) {
                 IconActionButton(
                     Icons.Filled.ArrowBack,
@@ -99,10 +112,10 @@ fun BrowserScreen(vm: GeZiViewModel) {
                     value = address,
                     onValueChange = { address = it },
                     modifier = Modifier.weight(1f),
-                    placeholder = "搜索或输入网址（$engineLabel）"
+                    placeholder = if (narrowBar) "搜索或输入网址" else "搜索或输入网址（$engineLabel）"
                 )
                 Spacer(Modifier.width(6.dp))
-                SolidButton("打开", {
+                val go = {
                     val u = normalize(address)
                     when {
                         u.isEmpty() -> vm.toast("先输入网址")
@@ -112,12 +125,18 @@ fun BrowserScreen(vm: GeZiViewModel) {
                             webView?.loadUrl(u)
                         }
                     }
-                })
+                }
+                if (narrowBar) {
+                    IconActionButton(Icons.Filled.ArrowForward, { go() }, contentDescription = "打开", size = 32.dp)
+                } else {
+                    SolidButton("打开", { go() })
+                }
                 Spacer(Modifier.width(2.dp))
                 IconActionButton(
                     Icons.Filled.Refresh, { webView?.reload() },
                     contentDescription = "刷新", size = 32.dp
                 )
+            }
             }
             if (progress in 1..99) {
                 LinearProgressIndicator(
@@ -130,8 +149,38 @@ fun BrowserScreen(vm: GeZiViewModel) {
         }
 
         Box(Modifier.fillMaxWidth().weight(1f).background(shellBg)) {
+            val gestureScope = rememberCoroutineScope()
+            var resetJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
             AndroidView(
-                modifier = Modifier.fillMaxSize(),
+                modifier = Modifier.fillMaxSize().pointerInput(vm) {
+                    awaitEachGesture {
+                        val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                        var last = down.position
+                        var vertical = false
+                        while (true) {
+                            val event = awaitPointerEvent(PointerEventPass.Initial)
+                            val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                            if (!change.pressed) break
+                            val pos = change.position
+                            val dx = kotlin.math.abs(pos.x - last.x)
+                            val dy = kotlin.math.abs(pos.y - last.y)
+                            if (dy > 6f && dy > dx * 1.2f) vertical = true
+                            if (vertical && dx > 12f && dx > dy * 1.5f) vertical = false
+                            if (vertical) {
+                                vm.setBrowserScrolling(true)
+                                resetJob?.cancel()
+                            }
+                            last = pos
+                        }
+                        if (vertical) {
+                            resetJob?.cancel()
+                            resetJob = gestureScope.launch {
+                                delay(650)
+                                vm.setBrowserScrolling(false)
+                            }
+                        }
+                    }
+                },
                 factory = { ctx ->
                     WebView(ctx).apply {
                         setBackgroundColor(bgArgb)

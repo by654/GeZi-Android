@@ -49,15 +49,7 @@ fun AboutScreen(vm: GeZiViewModel) {
         ) {
             GeZiCard(Modifier.fillMaxWidth(), padding = 20.dp) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Box(
-                        Modifier
-                            .size(56.dp)
-                            .clip(RoundedCornerShape(16.dp))
-                            .background(colors.textPrimary),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text("鸽", color = colors.surface, fontSize = 26.sp, fontWeight = FontWeight.SemiBold)
-                    }
+                    GeZiLogo(size = 56.dp)
                     Spacer(Modifier.width(16.dp))
                     Column(Modifier.weight(1f)) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -79,9 +71,9 @@ fun AboutScreen(vm: GeZiViewModel) {
                             }
                         }
                         TertiaryText(
-                            "四家网盘免转存取直链 · 多线程分块下载",
+                            "四网盘 · GitHub · WebDAV / FTP / SFTP 多线程下载",
                             Modifier.padding(top = 4.dp),
-                            maxLines = 1
+                            maxLines = 2
                         )
                     }
                 }
@@ -116,24 +108,30 @@ fun AboutScreen(vm: GeZiViewModel) {
                 GeZiCard(Modifier.fillMaxWidth(), padding = 18.dp) {
                     SettingsCardHeader("功能特性", Icons.Filled.AutoAwesome)
                     FeatureLine("夸克 / UC / 阿里云盘 / 迅雷云盘 统一取链")
+                    FeatureLine("GitHub Release / raw / 源码包多镜像加速下载")
                     FeatureLine("免转存直链下载，支持文件夹递归解析")
                     FeatureLine("多连接分块并发，断点续传，暂停与恢复")
-                    FeatureLine("全局限速、按网盘设置单文件连接数")
-                    FeatureLine("下载完成哈希校验与转存副本自动清理")
-                    FeatureLine("浅色 / 深色 / 跟随系统三套主题")
-                    FeatureLine("导出 curl / aria2c 直链命令")
+                    FeatureLine("任务分片视图：逐片状态、失败重试与详情统计")
+                    FeatureLine("迅雷失败自动换链重试，直链线程数独立设置")
+                    FeatureLine("直链 / WebDAV / FTP / SFTP 远程协议下载")
+                    FeatureLine("剪贴板链接检测悬浮窗，可选生效类型")
+                    FeatureLine("通知栏进度卡片：暂停全部 / 继续全部 / 打开")
+                    FeatureLine("Cookie 包导出导入，内嵌浏览器登录")
+                    FeatureLine("设置 / 账号 / 历史 / 收藏完整备份（防篡改编码）")
+                    FeatureLine("任务大小进制可选 1024 / 1000 / iB")
+                    FeatureLine("横屏适配、任务排序、批量操作与细节动画")
                 }
                 Spacer(Modifier.height(12.dp))
                 GeZiCard(Modifier.fillMaxWidth(), padding = 18.dp) {
                     SettingsCardHeader("应用简介", Icons.Filled.Description)
                     SecondaryText(
-                        "鸽子下载是一个专注「拿到直链并稳定下完」的工具。它不内置播放器、不做内容管理，" +
-                            "只把四家网盘的分享链接解析、直链获取、多线程下载这几件事做扎实。"
+                        "鸽子下载是一个专注「拿到直链并稳定下完」的工具。它覆盖四家网盘的分享链接解析与直链获取、" +
+                            "GitHub 加速和直链 / WebDAV / FTP / SFTP 下载，并把多线程分片、断点续传、通知栏进度与任务详情做扎实。"
                     )
                     Spacer(Modifier.height(10.dp))
                     SecondaryText(
-                        "所有账号凭证仅保存在本机应用私有目录，不会上传到任何服务器；" +
-                            "取链请求直接发往对应网盘官方接口。"
+                        "所有账号凭证仅保存在本机应用私有目录，不会上传到任何服务器；取链请求直接发往对应网盘官方接口。" +
+                            "与 Windows 版鸽子下载共用同一套品牌图标；完整数据备份仅在本机生成，可自行保存或迁移。"
                     )
                 }
             }

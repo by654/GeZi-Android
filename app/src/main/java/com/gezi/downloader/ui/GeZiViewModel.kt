@@ -21,6 +21,9 @@ import com.gezi.downloader.store.Account
 import com.gezi.downloader.store.HistoryItem
 import com.gezi.downloader.store.MAX_CHUNK_THREADS
 import com.gezi.downloader.ui.component.formatSpeed
+import com.gezi.downloader.ui.component.formatTaskSpeed
+import com.gezi.downloader.ui.component.formatTaskSize
+import com.gezi.downloader.ui.component.formatTaskSpeed
 import com.gezi.downloader.util.LogStore
 import com.gezi.downloader.util.SoundFx
 import com.gezi.downloader.pan.XunleiAuth
@@ -125,14 +128,27 @@ class GeZiViewModel(app: Application) : AndroidViewModel(app) {
                 }
                 val pct = if (total > 0) ((done * 100) / total).toInt().coerceIn(0, 100) else -1
                 if (pct >= 0) {
-                    "${running.size} 个任务下载中 · ${formatSpeed(speed)} · $pct%"
+                    "${running.size} 个任务下载中 · ${formatTaskSpeed(speed)} · $pct%"
                 } else {
-                    "${running.size} 个任务下载中 · ${formatSpeed(speed)}"
+                    "${running.size} 个任务下载中 · ${formatTaskSpeed(speed)}"
                 }
             }
         }
         .distinctUntilChanged()
         .stateIn(viewModelScope, SharingStarted.Eagerly, "")
+
+    val notificationProgress: StateFlow<Int> = downloadManager.tasks
+        .map { list ->
+            val running = list.filter { it.progress.state == DownloadState.Running }
+            if (running.isEmpty()) -1
+            else {
+                val done = running.sumOf { it.progress.downloaded }
+                val total = running.sumOf { val t = it.progress.total; if (t > 0) t else it.task.size }
+                if (total > 0) ((done * 100) / total).toInt().coerceIn(0, 100) else -1
+            }
+        }
+        .distinctUntilChanged()
+        .stateIn(viewModelScope, SharingStarted.Eagerly, -1)
 
     val runningCount: StateFlow<Int> = downloadManager.tasks
         .map { list -> list.count { it.progress.state == DownloadState.Running } }
@@ -242,6 +258,33 @@ class GeZiViewModel(app: Application) : AndroidViewModel(app) {
     private val _taskSortMode = MutableStateFlow(settingsStore.taskSortMode)
     val taskSortMode: StateFlow<Int> = _taskSortMode
 
+    private val _sizeBase = MutableStateFlow(settingsStore.sizeBase)
+    val sizeBase: StateFlow<Int> = _sizeBase
+
+    private val _clipPromptEnabled = MutableStateFlow(settingsStore.clipPromptEnabled)
+    val clipPromptEnabled: StateFlow<Boolean> = _clipPromptEnabled
+    private val _clipPromptAll = MutableStateFlow(settingsStore.clipPromptAll)
+    val clipPromptAll: StateFlow<Boolean> = _clipPromptAll
+    private val _clipPromptPan = MutableStateFlow(settingsStore.clipPromptPan)
+    val clipPromptPan: StateFlow<Boolean> = _clipPromptPan
+    private val _clipPromptGitHub = MutableStateFlow(settingsStore.clipPromptGitHub)
+    val clipPromptGitHub: StateFlow<Boolean> = _clipPromptGitHub
+    private val _clipPromptDirect = MutableStateFlow(settingsStore.clipPromptDirect)
+    val clipPromptDirect: StateFlow<Boolean> = _clipPromptDirect
+
+    private val _pageRequest = MutableStateFlow<com.gezi.downloader.ui.screen.NavPage?>(null)
+    val pageRequest: StateFlow<com.gezi.downloader.ui.screen.NavPage?> = _pageRequest
+
+    private val _directUrl = MutableStateFlow("")
+    val directUrl: StateFlow<String> = _directUrl
+
+    private val _clipPromptLink = MutableStateFlow<String?>(null)
+    val clipPromptLink: StateFlow<String?> = _clipPromptLink
+    private val lastDismissedClip = java.util.concurrent.atomic.AtomicReference("")
+
+    private val _browserScrolling = MutableStateFlow(false)
+    val browserScrolling: StateFlow<Boolean> = _browserScrolling
+
     private val _subscribed = MutableStateFlow(settingsStore.subscribedList())
     val subscribed: StateFlow<List<String>> = _subscribed
 
@@ -347,6 +390,177 @@ class GeZiViewModel(app: Application) : AndroidViewModel(app) {
         _message.value = ""
     }
 
+    fun requestPage(page: com.gezi.downloader.ui.screen.NavPage) {
+        _pageRequest.value = page
+    }
+
+    fun consumePageRequest() {
+        _pageRequest.value = null
+    }
+
+    fun setDirectUrl(url: String) {
+        _directUrl.value = url
+    }
+
+    fun openHistoryItem(item: HistoryItem) {
+        when (item.kind) {
+            PanKind.GitHub -> {
+                setGitHubInput(item.url)
+                parseGitHub()
+                requestPage(com.gezi.downloader.ui.screen.NavPage.GitHub)
+            }
+            PanKind.Direct, PanKind.Ftp, PanKind.Sftp -> {
+                setMode(2)
+                setDirectUrl(item.url)
+                requestPage(com.gezi.downloader.ui.screen.NavPage.Download)
+            }
+            else -> {
+                setMode(0)
+                setInput(item.url)
+                parseShare()
+                requestPage(com.gezi.downloader.ui.screen.NavPage.Download)
+            }
+        }
+    }
+
+    fun onClipboardText(raw: String) {
+        val text = raw.trim()
+        if (text.isEmpty() || text.length > 4096) return
+        val s = settingsStore
+        if (!LinkClassifier.allowed(
+                text, s.clipPromptEnabled, s.clipPromptAll,
+                s.clipPromptPan, s.clipPromptGitHub, s.clipPromptDirect
+            )
+        ) return
+        if (text == lastDismissedClip.get() || _clipPromptLink.value == text) return
+        _clipPromptLink.value = text
+    }
+
+    fun dismissClipPrompt() {
+        _clipPromptLink.value?.let { lastDismissedClip.set(it) }
+        _clipPromptLink.value = null
+    }
+
+    fun acceptClipPrompt() {
+        val text = _clipPromptLink.value ?: return
+        _clipPromptLink.value = null
+        lastDismissedClip.set(text)
+        when (LinkClassifier.classify(text)) {
+            LinkKind.GitHub -> {
+                setGitHubInput(text)
+                parseGitHub()
+                requestPage(com.gezi.downloader.ui.screen.NavPage.GitHub)
+            }
+            LinkKind.Direct -> {
+                setMode(2)
+                setDirectUrl(text)
+                requestPage(com.gezi.downloader.ui.screen.NavPage.Download)
+            }
+            LinkKind.Pan -> {
+                setMode(0)
+                setInput(text)
+                parseShare()
+                requestPage(com.gezi.downloader.ui.screen.NavPage.Download)
+            }
+            LinkKind.None -> {}
+        }
+    }
+
+    fun setBrowserScrolling(value: Boolean) {
+        if (_browserScrolling.value != value) _browserScrolling.value = value
+    }
+
+    fun setSizeBase(value: Int) {
+        val v = value.coerceIn(0, 2)
+        _sizeBase.value = v
+        settingsStore.sizeBase = v
+        _message.value = "任务大小进制已切换"
+    }
+
+    fun setClipPromptEnabled(value: Boolean) {
+        _clipPromptEnabled.value = value
+        settingsStore.clipPromptEnabled = value
+    }
+
+    fun setClipPromptAll(value: Boolean) {
+        _clipPromptAll.value = value
+        settingsStore.clipPromptAll = value
+    }
+
+    fun setClipPromptPan(value: Boolean) {
+        _clipPromptPan.value = value
+        settingsStore.clipPromptPan = value
+    }
+
+    fun setClipPromptGitHub(value: Boolean) {
+        _clipPromptGitHub.value = value
+        settingsStore.clipPromptGitHub = value
+    }
+
+    fun setClipPromptDirect(value: Boolean) {
+        _clipPromptDirect.value = value
+        settingsStore.clipPromptDirect = value
+    }
+
+    fun importCookiePackage(uri: android.net.Uri) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val result = runCatching {
+                val entries = mutableListOf<Triple<PanKind, String, JSONObject?>>()
+                AppContext.app.contentResolver.openInputStream(uri)?.use { ins ->
+                    java.util.zip.ZipInputStream(ins).use { zip ->
+                        val files = mutableMapOf<String, ByteArray>()
+                        while (true) {
+                            val e = zip.nextEntry ?: break
+                            if (!e.isDirectory && (e.name.endsWith(".txt") || e.name.endsWith("account.json"))) {
+                                val buf = java.io.ByteArrayOutputStream()
+                                val tmp = ByteArray(8192)
+                                while (true) {
+                                    val n = zip.read(tmp)
+                                    if (n <= 0) break
+                                    buf.write(tmp, 0, n)
+                                }
+                                files[e.name] = buf.toByteArray()
+                            }
+                            zip.closeEntry()
+                        }
+                        files.forEach { (name, bytes) ->
+                            val seg = name.split('/')
+                            if (name.endsWith(".txt") && seg.size >= 2) {
+                                val kind = runCatching { PanKind.valueOf(seg.first().replaceFirstChar { it.uppercase() }) }
+                                    .getOrNull() ?: return@forEach
+                                if (kind == PanKind.Uc && seg.first() != "uc") return@forEach
+                                if (seg.first() != kind.name.lowercase()) return@forEach
+                                val metaName = seg.first() + "/account.json"
+                                val meta = files[metaName]?.let { runCatching { JSONObject(String(it)) }.getOrNull() }
+                                entries.add(Triple(kind, String(bytes, Charsets.UTF_8), meta))
+                            }
+                        }
+                    }
+                }
+                entries
+            }.getOrElse {
+                withContext(Dispatchers.Main) { _message.value = "读取 Cookie 包失败：${it.message}" }
+                return@launch
+            }
+            if (result.isEmpty()) {
+                withContext(Dispatchers.Main) { _message.value = "Cookie 包内没有可导入的凭证" }
+                return@launch
+            }
+            withContext(Dispatchers.Main) {
+                result.forEach { (kind, cred, meta) ->
+                    saveAccount(
+                        kind = kind,
+                        credential = cred.trim(),
+                        nickname = meta?.optString("nickname") ?: "",
+                        accountId = meta?.optString("accountId") ?: ""
+                    )
+                }
+                _message.value = "已导入 ${result.size} 个账号凭证，正在校验"
+                LogStore.i("Account", "从 Cookie 包导入 ${result.size} 个账号")
+            }
+        }
+    }
+
 
     fun parseShare() {
         val text = _input.value.trim()
@@ -367,7 +581,7 @@ class GeZiViewModel(app: Application) : AndroidViewModel(app) {
                 val provider = providerFor(ref.kind)
                 _shareRef.value = ref
                 _sharePath.value = listOf("分享目录" to ref.startFid)
-                val list = provider.listShare(ref, ref.startFid)
+                val list = withContext(Dispatchers.IO) { provider.listShare(ref, ref.startFid) }
                 _files.value = list
                 syncCredential(ref.kind, provider)
                 _message.value = "解析完成：共 ${list.size} 项"
@@ -412,7 +626,7 @@ class GeZiViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             _parsing.value = true
             try {
-                _files.value = providerFor(ref.kind).listShare(ref, fid)
+                _files.value = withContext(Dispatchers.IO) { providerFor(ref.kind).listShare(ref, fid) }
                 _sharePath.value = _sharePath.value + (name to fid)
                 _selected.value = emptySet()
             } catch (e: Exception) {
@@ -431,7 +645,7 @@ class GeZiViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             _parsing.value = true
             try {
-                _files.value = providerFor(ref.kind).listShare(ref, next.last().second)
+                _files.value = withContext(Dispatchers.IO) { providerFor(ref.kind).listShare(ref, next.last().second) }
                 _selected.value = emptySet()
             } catch (e: Exception) {
                 _message.value = e.message ?: "返回失败"
@@ -561,7 +775,7 @@ class GeZiViewModel(app: Application) : AndroidViewModel(app) {
                         onProgress("正在展开文件夹：$next（已发现 ${out.size} 个文件）")
                     }
                     val children = try {
-                        provider.listShare(ref, e.fid)
+                        withContext(Dispatchers.IO) { provider.listShare(ref, e.fid) }
                     } catch (ex: Exception) {
                         throw PanApiException("展开文件夹「$next」失败：${ex.message ?: "未知错误"}")
                     }
@@ -593,10 +807,10 @@ class GeZiViewModel(app: Application) : AndroidViewModel(app) {
             _loadingLinks.value = true
             try {
                 val provider = providerFor(kind)
-                val links = fetch(provider)
+                val links = withContext(Dispatchers.IO) { fetch(provider) }
                 syncCredential(kind, provider)
                 val pool = try {
-                    fetchPool?.invoke(provider) ?: emptyMap()
+                    withContext(Dispatchers.IO) { fetchPool?.invoke(provider) } ?: emptyMap()
                 } catch (_: Exception) {
                     emptyMap()
                 }
@@ -663,7 +877,7 @@ class GeZiViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             _gitHub.value = _gitHub.value.copy(parsing = true, error = "", selected = emptySet())
             try {
-                val board = GitHubCenter.load(text, st.token, useMirrors = st.accel)
+                val board = withContext(Dispatchers.IO) { GitHubCenter.load(text, st.token, useMirrors = st.accel) }
                 _gitHub.value = _gitHub.value.copy(
                     parsing = false,
                     board = board,
@@ -695,7 +909,7 @@ class GeZiViewModel(app: Application) : AndroidViewModel(app) {
             _gitHubSearchError.value = ""
             _gitHubSearchResults.value = emptyList()
             try {
-                _gitHubSearchResults.value = GitHubApi.searchRepos(q, settingsStore.githubToken)
+                _gitHubSearchResults.value = withContext(Dispatchers.IO) { GitHubApi.searchRepos(q, settingsStore.githubToken) }
                 if (_gitHubSearchResults.value.isEmpty()) _gitHubSearchError.value = "没有找到匹配的仓库"
             } catch (e: Exception) {
                 _gitHubSearchError.value = e.message ?: "搜索失败"
@@ -727,6 +941,8 @@ class GeZiViewModel(app: Application) : AndroidViewModel(app) {
         val name = fileNameOf(url)
         try {
             enqueueDirect(name = name, url = url, size = 0L, referer = "")
+            historyStore.addHistory(HistoryItem(url, name, PanKind.Direct, System.currentTimeMillis()))
+            _history.value = historyStore.history()
             _message.value = "已加入下载队列：$name"
         } catch (e: Exception) {
             _message.value = e.message ?: "加入下载队列失败"
@@ -1004,22 +1220,28 @@ class GeZiViewModel(app: Application) : AndroidViewModel(app) {
         loadOwnDir(_ownPath.value.last().second)
     }
 
+    private var ownLoadJob: kotlinx.coroutines.Job? = null
+
     fun loadOwnDir(fid: String) {
         val kind = _ownKind.value
+        ownLoadJob?.cancel()
         if (accountStore.byKind(kind) == null) {
             _ownFiles.value = emptyList()
+            _ownLoading.value = false
             _message.value = "请先在「登录」页登录${displayNameOf(kind)}"
             return
         }
-        viewModelScope.launch {
+        val job = viewModelScope.launch {
             _ownLoading.value = true
             try {
                 val provider = providerFor(kind)
-                val list = provider.listOwnDir(fid)
+                val list = withContext(Dispatchers.IO) { provider.listOwnDir(fid) }
                 _ownFiles.value = list
                 LogStore.i("Own", "${kind.name} 列出目录 $fid：${list.size} 项")
                 syncCredential(kind, provider)
                 _ownSelected.value = emptySet()
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
             } catch (e: Exception) {
                 _message.value = e.message ?: "读取网盘失败"
                 LogStore.e("Own", "${kind.name} 列目录 $fid 失败：${e.message}")
@@ -1027,6 +1249,7 @@ class GeZiViewModel(app: Application) : AndroidViewModel(app) {
                 _ownLoading.value = false
             }
         }
+        ownLoadJob = job
     }
 
     fun enterOwnDir(entry: QuarkFileEntry) {
@@ -1140,7 +1363,7 @@ class GeZiViewModel(app: Application) : AndroidViewModel(app) {
                         onProgress("正在展开文件夹：$next（已发现 ${out.size} 个文件）")
                     }
                     val children = try {
-                        provider.listOwnDir(e.fid).map {
+                        withContext(Dispatchers.IO) { provider.listOwnDir(e.fid) }.map {
                             PanFileEntry(
                                 fid = it.fid, name = it.name, size = it.size,
                                 isDir = it.isDir, token = it.token
@@ -1363,7 +1586,7 @@ class GeZiViewModel(app: Application) : AndroidViewModel(app) {
                     viewModelScope.launch {
                         val tokens = XunleiWebToken.exchange(cred.refresh, cred.deviceId)
                         if (tokens == null) {
-                            _message.value = "迅雷令牌换取失败，请重新扫码/网页登录"
+                            _message.value = "迅雷令牌换取失败，请重新用内嵌浏览器登录"
                         } else {
                             accountStore.save(
                                 Account(
@@ -1409,7 +1632,7 @@ class GeZiViewModel(app: Application) : AndroidViewModel(app) {
                 if (tokens == null) {
                     _accountStatus.value = _accountStatus.value + (kind to "网页令牌换取失败")
                     _message.value = "迅雷网页令牌换取失败：该令牌与浏览器设备号绑定，单独粘贴通常无效。" +
-                        "请用「扫码 / 网页登录」，App 会把设备号一起抓走。"
+                        "请用「内嵌浏览器登录」，App 会把设备号一起抓走。"
                     LogStore.w("Account", "迅雷网页令牌换取失败")
                 } else {
                     val record = XunleiWebToken.buildCredential(tokens, deviceId)
@@ -1447,7 +1670,7 @@ class GeZiViewModel(app: Application) : AndroidViewModel(app) {
         }
         return try {
             val provider = PanProviderRegistry.create(kind, account.credential)
-            val (ok, nick) = provider.validate()
+            val (ok, nick) = withContext(Dispatchers.IO) { provider.validate() }
             if (ok) {
                 accountStore.save(
                     account.copy(
@@ -1485,7 +1708,9 @@ class GeZiViewModel(app: Application) : AndroidViewModel(app) {
         val account = accountStore.byKind(kind) ?: return
         viewModelScope.launch {
             try {
-                val info = PanProviderRegistry.create(kind, account.credential).getSpace()
+                val info = withContext(Dispatchers.IO) {
+                    PanProviderRegistry.create(kind, account.credential).getSpace()
+                }
                 if (info.total > 0) _space.value = _space.value + (kind to info)
             } catch (_: Exception) {
             }
@@ -1734,11 +1959,19 @@ class GeZiViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun downloadWebdav(url: String, user: String, pass: String) {
-        val target = url.trim()
+        val raw = url.trim()
+        val target = when {
+            raw.startsWith("webdavs://", true) || raw.startsWith("davs://", true) ->
+                "https://" + raw.substringAfter("://")
+            raw.startsWith("webdav://", true) || raw.startsWith("dav://", true) ->
+                "http://" + raw.substringAfter("://")
+            else -> raw
+        }
         if (!target.startsWith("http://", true) && !target.startsWith("https://", true)) {
-            _message.value = "请输入 WebDAV 地址（http/https）"
+            _message.value = "请输入 WebDAV 地址（webdav://、webdavs:// 或 http/https）"
             return
         }
+        if (user.isNotBlank() || pass.isNotBlank()) settingsStore.setRemoteCredentials("webdav", user.trim(), pass)
         val name = fileNameOf(target)
         try {
             val headers = linkedMapOf(
@@ -1778,6 +2011,7 @@ class GeZiViewModel(app: Application) : AndroidViewModel(app) {
             return
         }
         val url = com.gezi.downloader.download.RemoteUrl.withCredentials(raw, user.trim(), pass)
+        if (user.isNotBlank() || pass.isNotBlank()) settingsStore.setRemoteCredentials(ep.scheme, user.trim(), pass)
         val path = ep.path.trimEnd('/')
         var name = path.substringAfterLast('/')
         if (name.isBlank()) name = "remote-${System.currentTimeMillis()}"
@@ -1796,9 +2030,81 @@ class GeZiViewModel(app: Application) : AndroidViewModel(app) {
                     headerRefresher = { emptyMap() }
                 )
             )
+            historyStore.addHistory(HistoryItem(raw, name, kind, System.currentTimeMillis()))
+            _history.value = historyStore.history()
             _message.value = "已加入下载队列：$name"
         } catch (e: Exception) {
             _message.value = e.message ?: "远程下载入队失败"
+        }
+    }
+
+    private val _remoteProbeStatus = MutableStateFlow("")
+    val remoteProbeStatus: StateFlow<String> = _remoteProbeStatus
+
+    fun testRemoteLink(url: String, user: String, pass: String) {
+        val raw = url.trim()
+        if (raw.isEmpty()) {
+            _message.value = "先输入要测试的地址"
+            return
+        }
+        val scheme = raw.substringBefore("://", "").lowercase()
+        val normalized = when (scheme) {
+            "webdavs", "davs" -> "https://" + raw.substringAfter("://")
+            "webdav", "dav" -> "http://" + raw.substringAfter("://")
+            else -> raw
+        }
+        val credScheme = when (scheme) {
+            "webdavs", "davs", "webdav", "dav", "https", "http" -> "webdav"
+            else -> scheme
+        }
+        viewModelScope.launch {
+            _remoteProbeStatus.value = "正在测试连接…"
+            val u = user.trim()
+            val p = pass
+            val res = withContext(Dispatchers.IO) {
+                runCatching {
+                    when {
+                        normalized.startsWith("ftp://", true) -> {
+                            settingsStore.setRemoteCredentials("ftp", u, p)
+                            val ep = com.gezi.downloader.download.RemoteUrl.parse(normalized)
+                                ?: error("FTP 地址格式不正确")
+                            val fixed = com.gezi.downloader.download.RemoteUrl.withCredentials(normalized, u, p)
+                            val sz = com.gezi.downloader.download.FtpRemote.size(fixed)
+                            "FTP 连接成功 · ${ep.host}:${ep.port} · 文件大小 ${sz?.let { com.gezi.downloader.util.Format.bytes(it) } ?: "未知"}"
+                        }
+                        normalized.startsWith("sftp://", true) -> {
+                            settingsStore.setRemoteCredentials("sftp", u, p)
+                            val ep = com.gezi.downloader.download.RemoteUrl.parse(normalized)
+                                ?: error("SFTP 地址格式不正确")
+                            val fixed = com.gezi.downloader.download.RemoteUrl.withCredentials(normalized, u, p)
+                            val sz = com.gezi.downloader.download.SftpRemote.size(fixed)
+                            "SFTP 连接成功 · ${ep.host}:${ep.port} · 文件大小 ${sz?.let { com.gezi.downloader.util.Format.bytes(it) } ?: "未知"}"
+                        }
+                        normalized.startsWith("http://", true) || normalized.startsWith("https://", true) -> {
+                            if (credScheme == "webdav") settingsStore.setRemoteCredentials("webdav", u, p)
+                            val client = okhttp3.OkHttpClient.Builder()
+                                .connectTimeout(10, java.util.concurrent.TimeUnit.SECONDS)
+                                .readTimeout(15, java.util.concurrent.TimeUnit.SECONDS)
+                                .build()
+                            val b = okhttp3.Request.Builder().url(normalized).head()
+                            if (u.isNotEmpty() || p.isNotEmpty()) {
+                                val token = android.util.Base64.encodeToString(
+                                    "$u:$p".toByteArray(Charsets.UTF_8), android.util.Base64.NO_WRAP
+                                )
+                                b.header("Authorization", "Basic $token")
+                            }
+                            client.newCall(b.build()).execute().use { resp ->
+                                val auth = if (resp.code == 401 || resp.code == 403) "（账号或密码可能不正确）" else ""
+                                "HTTP ${resp.code} ${resp.message}$auth · Content-Length ${resp.header("Content-Length") ?: "未知"}"
+                            }
+                        }
+                        else -> error("不支持的协议：${scheme.ifEmpty { "未填写" }}（支持 http/https/webdav/webdavs/ftp/sftp）")
+                    }
+                }
+            }
+            val text = res.getOrElse { "测试失败：${it.message ?: "连接异常"}" }
+            _remoteProbeStatus.value = text
+            _message.value = text
         }
     }
 
@@ -1873,6 +2179,51 @@ class GeZiViewModel(app: Application) : AndroidViewModel(app) {
         _message.value = "已恢复默认设置"
     }
 
+    private fun fullBackupFile(): File =
+        File(AppContext.app.getExternalFilesDir(null) ?: AppContext.app.filesDir, "gezi_full_backup.gzbk")
+
+    fun exportAllBackup() {
+        viewModelScope.launch(Dispatchers.IO) {
+            val ok = runCatching {
+                val bytes = com.gezi.downloader.store.DataBackup.exportBundle()
+                fullBackupFile().writeBytes(bytes)
+            }.isSuccess
+            withContext(Dispatchers.Main) {
+                if (ok) {
+                    _message.value = "已导出全部数据：${fullBackupFile().absolutePath}"
+                    LogStore.i("Backup", "导出全部数据（设置/账号/历史/收藏）→ ${fullBackupFile().absolutePath}")
+                } else {
+                    _message.value = "导出全部数据失败"
+                }
+            }
+        }
+    }
+
+    fun importAllBackup() {
+        viewModelScope.launch(Dispatchers.IO) {
+            val f = fullBackupFile()
+            if (!f.exists()) {
+                withContext(Dispatchers.Main) { _message.value = "未找到备份文件：${f.absolutePath}" }
+                return@launch
+            }
+            val count = com.gezi.downloader.store.DataBackup.restoreBundle(f.readBytes())
+            withContext(Dispatchers.Main) {
+                if (count < 0) {
+                    _message.value = "备份文件损坏或签名校验失败，已拒绝导入"
+                    LogStore.w("Backup", "全部数据导入失败：校验未通过")
+                } else {
+                    reloadAllSettings()
+                    _accounts.value = accountStore.all()
+                    _history.value = historyStore.history()
+                    _favorites.value = historyStore.favorites()
+                    _message.value = "已恢复全部数据（$count 项，不含下载任务）"
+                    LogStore.i("Backup", "导入全部数据成功：$count 项")
+                    refreshAccounts()
+                }
+            }
+        }
+    }
+
     private fun reloadAllSettings() {
         _themeMode.value = settingsStore.themeMode
         _concurrentTasks.value = settingsStore.concurrentTasks
@@ -1898,6 +2249,12 @@ class GeZiViewModel(app: Application) : AndroidViewModel(app) {
         _relockOnBackground.value = settingsStore.relockOnBackground
         _xunleiAutoRetry.value = settingsStore.xunleiAutoRetry
         _taskSortMode.value = settingsStore.taskSortMode
+        _sizeBase.value = settingsStore.sizeBase
+        _clipPromptEnabled.value = settingsStore.clipPromptEnabled
+        _clipPromptAll.value = settingsStore.clipPromptAll
+        _clipPromptPan.value = settingsStore.clipPromptPan
+        _clipPromptGitHub.value = settingsStore.clipPromptGitHub
+        _clipPromptDirect.value = settingsStore.clipPromptDirect
         _subscribed.value = settingsStore.subscribedList()
         _clipboardAutoParse.value = settingsStore.clipboardAutoParse
         _backgroundDownload.value = settingsStore.backgroundDownload
@@ -2022,7 +2379,7 @@ class GeZiViewModel(app: Application) : AndroidViewModel(app) {
                     _message.value = "所选文件夹里没有可导出的文件"
                     return@launch
                 }
-                val links = providerFor(kind).getOwnDownloadLinks(entries)
+                val links = withContext(Dispatchers.IO) { providerFor(kind).getOwnDownloadLinks(entries) }
                 val nameByFid = entries.associate { it.fid to it }
                 val sb = StringBuilder()
                 links.forEachIndexed { index, link ->

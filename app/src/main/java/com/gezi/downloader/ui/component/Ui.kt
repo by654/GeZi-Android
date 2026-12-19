@@ -39,6 +39,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import java.util.Locale
 import com.gezi.downloader.core.PanFileEntry
 import com.gezi.downloader.ui.theme.*
 import com.gezi.downloader.util.SoundFx
@@ -310,7 +311,8 @@ fun SecondaryButton(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
-    icon: ImageVector? = null
+    icon: ImageVector? = null,
+    contentPadding: Dp = 14.dp
 ) {
     val interaction = remember { MutableInteractionSource() }
     Row(
@@ -328,7 +330,7 @@ fun SecondaryButton(
                 SoundFx.click()
                 onClick()
             }
-            .padding(horizontal = 14.dp),
+            .padding(horizontal = contentPadding),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.Center
     ) {
@@ -694,6 +696,40 @@ fun ThinProgress(progress: Float, modifier: Modifier = Modifier, color: Color = 
         )
     }
 }
+
+@Composable
+fun GeZiLogo(modifier: Modifier = Modifier, size: Dp = 32.dp) {
+    androidx.compose.foundation.Image(
+        painter = androidx.compose.ui.res.painterResource(com.gezi.downloader.R.drawable.app_logo),
+        contentDescription = "鸽子下载",
+        modifier = modifier
+            .size(size)
+            .clip(RoundedCornerShape(size * 0.24f))
+            .background(Color.White)
+            .border(1.dp, geziColors.border.copy(alpha = 0.7f), RoundedCornerShape(size * 0.24f))
+    )
+}
+
+fun formatTaskSize(bytes: Long): String {
+    if (bytes <= 0) return "—"
+    val base = com.gezi.downloader.AppContext.settingsStore.sizeBase
+    val decimal = base == 1
+    val withI = base == 2
+    val step = if (decimal) 1000.0 else 1024.0
+    val units = if (decimal) arrayOf("B", "KB", "MB", "GB", "TB")
+    else if (withI) arrayOf("B", "KiB", "MiB", "GiB", "TiB")
+    else arrayOf("B", "KB", "MB", "GB", "TB")
+    var value = bytes.toDouble()
+    var index = 0
+    while (value >= step && index < units.size - 1) {
+        value /= step
+        index++
+    }
+    return if (index == 0) "${bytes} B" else String.format(Locale.US, "%.2f %s", value, units[index])
+}
+
+fun formatTaskSpeed(bytesPerSecond: Long): String =
+    if (bytesPerSecond <= 0) "—" else "${formatTaskSize(bytesPerSecond)}/s"
 
 fun formatSize(bytes: Long): String {
     if (bytes <= 0) return "—"

@@ -1,6 +1,12 @@
 package com.gezi.downloader.ui.screen
 
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -104,7 +110,10 @@ fun TasksScreen(vm: GeZiViewModel) {
         if (it.progress.state == DownloadState.Running) it.stats.activeChunks else 0
     }
 
-    Column(Modifier.fillMaxSize().padding(GeZiDimen.pagePadding)) {
+    val landscape = androidx.compose.ui.platform.LocalConfiguration.current.orientation ==
+        android.content.res.Configuration.ORIENTATION_LANDSCAPE
+    val pagePad = if (landscape) 12.dp else GeZiDimen.pagePadding
+    Column(Modifier.fillMaxSize().padding(pagePad)) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Top) {
             Column(Modifier.weight(1f)) {
                 PageTitle("任务")
@@ -116,7 +125,7 @@ fun TasksScreen(vm: GeZiViewModel) {
                     }
                     if (totalSpeed > 0) {
                         Spacer(Modifier.width(8.dp))
-                        MonoText("· ${formatSpeed(totalSpeed)}", color = colors.success, size = 11)
+                        MonoText("· ${formatTaskSpeed(totalSpeed)}", color = colors.success, size = 11)
                     }
                 }
             }
@@ -344,7 +353,7 @@ private fun TaskCard(
                     TertiaryText(panShortLabel(info.task.panKind))
                     if (!compact && state == DownloadState.Running && p.speed > 0) {
                         Spacer(Modifier.width(8.dp))
-                        MonoText(formatSpeed(p.speed), color = colors.textSecondary, size = 11)
+                        MonoText(formatTaskSpeed(p.speed), color = colors.textSecondary, size = 11)
                     }
                     if (!compact && state == DownloadState.Running && st.activeChunks > 0) {
                         Spacer(Modifier.width(8.dp))
@@ -443,7 +452,7 @@ private fun TaskCard(
         Spacer(Modifier.height(6.dp))
         Row(Modifier.fillMaxWidth()) {
             MonoText(
-                "${formatSize(p.downloaded)} / ${formatSize(if (p.total > 0) p.total else info.task.size)}",
+                "${formatTaskSize(p.downloaded)} / ${formatTaskSize(if (p.total > 0) p.total else info.task.size)}",
                 size = 11
             )
             Spacer(Modifier.weight(1f))
@@ -510,7 +519,16 @@ private fun TaskCard(
                 )
             }
             Spacer(Modifier.height(4.dp))
-            if (info.task.segmentView) SegmentDetail(info) else TaskDetail(info)
+            AnimatedContent(
+                targetState = info.task.segmentView,
+                transitionSpec = {
+                    (fadeIn(tween(220)) + slideInVertically(tween(220)) { it / 24 })
+                        .togetherWith(fadeOut(tween(130)))
+                },
+                label = "segmentView"
+            ) { seg ->
+                if (seg) SegmentDetail(info) else TaskDetail(info)
+            }
             Spacer(Modifier.height(8.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 GhostButton("复制直链", onCopyLink)
@@ -539,17 +557,17 @@ private fun TaskDetail(info: TaskInfo) {
         Row(Modifier.fillMaxWidth()) {
             MonoText("近 ${history.size * 4} 秒", size = 10, color = colors.textTertiary)
             Spacer(Modifier.weight(1f))
-            MonoText("峰值 ${formatSpeed(history.maxOrNull() ?: 0)}", size = 10, color = colors.textTertiary)
+            MonoText("峰值 ${formatTaskSpeed(history.maxOrNull() ?: 0)}", size = 10, color = colors.textTertiary)
         }
         Spacer(Modifier.height(10.dp))
     }
 
     Row(Modifier.fillMaxWidth()) {
-        MetricTile("当前", formatSpeed(p.speed), colors.primary, Modifier.weight(1f))
+        MetricTile("当前", formatTaskSpeed(p.speed), colors.primary, Modifier.weight(1f))
         Spacer(Modifier.width(8.dp))
-        MetricTile("平均", formatSpeed(st.avgSpeed), colors.textPrimary, Modifier.weight(1f))
+        MetricTile("平均", formatTaskSpeed(st.avgSpeed), colors.textPrimary, Modifier.weight(1f))
         Spacer(Modifier.width(8.dp))
-        MetricTile("峰值", formatSpeed(st.peakSpeed), colors.textSecondary, Modifier.weight(1f))
+        MetricTile("峰值", formatTaskSpeed(st.peakSpeed), colors.textSecondary, Modifier.weight(1f))
     }
     Spacer(Modifier.height(10.dp))
 
@@ -565,7 +583,7 @@ private fun TaskDetail(info: TaskInfo) {
             DetailRow(
                 "分片",
                 "${st.chunkDone} / ${st.chunkTotal}" +
-                    if (st.chunkTotal > 0) "（每片约 ${formatSize(total / st.chunkTotal)}）" else ""
+                    if (st.chunkTotal > 0) "（每片约 ${formatTaskSize(total / st.chunkTotal)}）" else ""
             )
         }
         if (p.state == DownloadState.Running && p.speed > 0 && total > p.downloaded) {
@@ -882,7 +900,7 @@ private fun SegmentRow(c: ChunkUi, digits: Int) {
     }
 }
 
-private fun chunkBytesText(v: Long): String = if (v <= 0L) "0 B" else formatSize(v)
+private fun chunkBytesText(v: Long): String = if (v <= 0L) "0 B" else formatTaskSize(v)
 
 private val TASK_SORT_OPTIONS = listOf(
     0 to "最新在前",

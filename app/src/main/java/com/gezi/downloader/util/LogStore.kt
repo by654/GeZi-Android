@@ -10,12 +10,14 @@ import java.util.Locale
 
 object LogStore {
     private const val FILE_NAME = "gezi.log"
-    private const val MAX_BYTES = 2L * 1024 * 1024
-    private const val KEEP_LINES_ON_ROTATE = 400
-    private const val UI_LINES = 300
+    private const val MAX_BYTES = 512L * 1024
+    private const val KEEP_LINES_ON_ROTATE = 200
+    private const val UI_LINES = 200
 
     private val lock = Any()
-    private val fmt = SimpleDateFormat("MM-dd HH:mm:ss.SSS", Locale.getDefault())
+    private val fmt = SimpleDateFormat("MM-dd HH:mm:ss", Locale.getDefault())
+    private var lastKey = ""
+    private var lastAt = 0L
     private val mutableLines = MutableStateFlow<List<String>>(emptyList())
 
     val lines: StateFlow<List<String>> = mutableLines
@@ -28,8 +30,14 @@ object LogStore {
     fun e(tag: String, message: String) = write("E", tag, message)
 
     private fun write(level: String, tag: String, message: String) {
-        val line = "${fmt.format(Date())} $level/$tag: $message"
+        val msg = if (message.length > 600) message.take(600) + "…" else message
+        val now = System.currentTimeMillis()
         synchronized(lock) {
+            val key = "$level/$tag:$msg"
+            if (key == lastKey && now - lastAt < 600L) return
+            lastKey = key
+            lastAt = now
+            val line = "${fmt.format(Date(now))} $level/$tag: $msg"
             try {
                 val f = file
                 if (f.exists() && f.length() > MAX_BYTES) {

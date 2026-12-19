@@ -100,17 +100,18 @@ class MainActivity : FragmentActivity() {
             val totalTasks by vm.taskTotalCount.collectAsState()
             val bgDownload by vm.backgroundDownload.collectAsState()
             val notifSummary by vm.notificationSummary.collectAsState()
+            val notifProgress by vm.notificationProgress.collectAsState()
             val ctx = LocalContext.current
-            LaunchedEffect(running, bgDownload) {
+            LaunchedEffect(running, bgDownload, notifProgress) {
                 if (running > 0 && bgDownload) {
-                    DownloadService.start(ctx, "$running 个任务正在下载")
+                    DownloadService.start(ctx, "$running 个任务正在下载", notifProgress)
                 } else {
                     DownloadService.stop(ctx)
                 }
             }
-            LaunchedEffect(notifSummary, running, bgDownload) {
+            LaunchedEffect(notifSummary, notifProgress, running, bgDownload) {
                 if (running > 0 && bgDownload && notifSummary.isNotEmpty()) {
-                    DownloadService.update(ctx, notifSummary)
+                    DownloadService.update(ctx, notifSummary, notifProgress)
                 }
             }
             LaunchedEffect(totalTasks, running, paused, completed) {
@@ -120,13 +121,24 @@ class MainActivity : FragmentActivity() {
             }
 
             val owner = LocalLifecycleOwner.current
+            LaunchedEffect(owner) {
+                while (true) {
+                    if (owner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
+                        val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                        val text = cm.primaryClip?.getItemAt(0)?.text?.toString().orEmpty()
+                        if (text.isNotEmpty()) vm.onClipboardText(text)
+                    }
+                    kotlinx.coroutines.delay(1500)
+                }
+            }
             DisposableEffect(owner) {
                 val observer = LifecycleEventObserver { _, event ->
                     if (event == Lifecycle.Event.ON_RESUME) {
-                        if (vm.settingsStore.clipboardAutoParse) {
-                            val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                            val text = cm.primaryClip?.getItemAt(0)?.text?.toString().orEmpty()
-                            if (text.isNotEmpty() && text != vm.input.value && looksLikeShare(text)) {
+                        val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                        val text = cm.primaryClip?.getItemAt(0)?.text?.toString().orEmpty()
+                        if (text.isNotEmpty()) {
+                            vm.onClipboardText(text)
+                            if (vm.settingsStore.clipboardAutoParse && text != vm.input.value && looksLikeShare(text)) {
                                 vm.setInput(text)
                                 vm.parseShare()
                             }

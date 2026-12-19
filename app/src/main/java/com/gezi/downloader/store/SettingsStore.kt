@@ -190,6 +190,74 @@ class SettingsStore(context: Context) {
         get() = prefs.getInt("task_sort_mode", 0).coerceIn(0, 4)
         set(v) = prefs.edit().putInt("task_sort_mode", v.coerceIn(0, 4)).apply()
 
+    var sizeBase: Int
+        get() = prefs.getInt("size_base", 0).coerceIn(0, 2)
+        set(v) = prefs.edit().putInt("size_base", v.coerceIn(0, 2)).apply()
+
+    var clipPromptEnabled: Boolean
+        get() = prefs.getBoolean("clip_prompt_enabled", true)
+        set(v) = prefs.edit().putBoolean("clip_prompt_enabled", v).apply()
+
+    var clipPromptPan: Boolean
+        get() = prefs.getBoolean("clip_prompt_pan", true)
+        set(v) = prefs.edit().putBoolean("clip_prompt_pan", v).apply()
+
+    var clipPromptGitHub: Boolean
+        get() = prefs.getBoolean("clip_prompt_github", true)
+        set(v) = prefs.edit().putBoolean("clip_prompt_github", v).apply()
+
+    var clipPromptDirect: Boolean
+        get() = prefs.getBoolean("clip_prompt_direct", true)
+        set(v) = prefs.edit().putBoolean("clip_prompt_direct", v).apply()
+
+    var clipPromptAll: Boolean
+        get() = prefs.getBoolean("clip_prompt_all", true)
+        set(v) = prefs.edit().putBoolean("clip_prompt_all", v).apply()
+
+    var webdavUser: String
+        get() = prefs.getString("webdav_user", "") ?: ""
+        set(v) = prefs.edit().putString("webdav_user", v).apply()
+
+    var webdavPass: String
+        get() = prefs.getString("webdav_pass", "") ?: ""
+        set(v) = prefs.edit().putString("webdav_pass", v).apply()
+
+    var ftpUser: String
+        get() = prefs.getString("ftp_user", "") ?: ""
+        set(v) = prefs.edit().putString("ftp_user", v).apply()
+
+    var ftpPass: String
+        get() = prefs.getString("ftp_pass", "") ?: ""
+        set(v) = prefs.edit().putString("ftp_pass", v).apply()
+
+    var sftpUser: String
+        get() = prefs.getString("sftp_user", "") ?: ""
+        set(v) = prefs.edit().putString("sftp_user", v).apply()
+
+    var sftpPass: String
+        get() = prefs.getString("sftp_pass", "") ?: ""
+        set(v) = prefs.edit().putString("sftp_pass", v).apply()
+
+    fun remoteUser(scheme: String): String = when (scheme.lowercase()) {
+        "webdav", "webdavs", "dav", "davs" -> webdavUser
+        "sftp" -> sftpUser
+        else -> ftpUser
+    }
+
+    fun remotePass(scheme: String): String = when (scheme.lowercase()) {
+        "webdav", "webdavs", "dav", "davs" -> webdavPass
+        "sftp" -> sftpPass
+        else -> ftpPass
+    }
+
+    fun setRemoteCredentials(scheme: String, user: String, pass: String) {
+        when (scheme.lowercase()) {
+            "webdav", "webdavs", "dav", "davs" -> { webdavUser = user; webdavPass = pass }
+            "sftp" -> { sftpUser = user; sftpPass = pass }
+            else -> { ftpUser = user; ftpPass = pass }
+        }
+    }
+
     fun exportJson(): String {
         val obj = org.json.JSONObject()
         prefs.all.forEach { (k, v) ->

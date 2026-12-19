@@ -2,8 +2,14 @@
 
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -14,7 +20,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Cloud
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.History
-import androidx.compose.material.icons.filled.QrCodeScanner
+import androidx.compose.material.icons.filled.Link
+import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.StarBorder
 import androidx.compose.material3.CircularProgressIndicator
@@ -66,35 +73,28 @@ fun DownloadScreen(vm: GeZiViewModel) {
     var showFavorites by remember { mutableStateOf(false) }
     val context = androidx.compose.ui.platform.LocalContext.current
 
-    val qrLauncher = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
-        if (uri != null) {
-            val text = decodeQrFromUri(context, uri)
-            if (text.isNullOrEmpty()) {
-                vm.toast("未能识别二维码")
-            } else {
-                vm.setInput(text)
-                vm.toast("已识别链接，点「解析」即可")
-            }
-        }
-    }
-
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val compact = maxWidth < 560.dp
-        val pad = if (compact) GeZiDimen.pagePaddingCompact else GeZiDimen.pagePadding
-        Column(Modifier.fillMaxSize().padding(horizontal = pad, vertical = pad)) {
+        val short = maxHeight < 380.dp
+        val pad = if (compact || short) GeZiDimen.pagePaddingCompact else GeZiDimen.pagePadding
+        Column(Modifier.fillMaxSize().padding(horizontal = pad, vertical = if (short) 8.dp else pad)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Column(Modifier.weight(1f).padding(end = 8.dp)) {
-                    PageTitle("下载")
-                    TertiaryText(
-                        "粘贴分享链接解析，或先登录后在「我的网盘」里选择文件",
-                        Modifier.padding(top = 3.dp)
-                    )
-                }
-                GhostButton("解析历史", { showHistory = true })
-                Spacer(Modifier.width(2.dp))
-                GhostButton("收藏", { showFavorites = true })
+                PageTitle("下载", Modifier.weight(1f))
+                SecondaryButton(
+                    "解析历史", { showHistory = true }, icon = Icons.Filled.History, contentPadding = 10.dp
+                )
+                Spacer(Modifier.width(6.dp))
+                SecondaryButton(
+                    "收藏", { showFavorites = true }, icon = Icons.Filled.Star, contentPadding = 10.dp
+                )
             }
-            Spacer(Modifier.height(14.dp))
+            if (!short) {
+                TertiaryText(
+                    "粘贴分享链接解析，或先登录后在「我的网盘」里选择文件",
+                    Modifier.padding(top = 5.dp)
+                )
+            }
+            Spacer(Modifier.height(if (short) 8.dp else 12.dp))
 
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Segmented(
@@ -106,7 +106,15 @@ fun DownloadScreen(vm: GeZiViewModel) {
             Spacer(Modifier.height(12.dp))
 
             Column(Modifier.weight(1f)) {
-            if (mode == 0) {
+            AnimatedContent(
+                targetState = mode,
+                transitionSpec = {
+                    fadeIn(tween(220)).togetherWith(fadeOut(tween(150)))
+                },
+                label = "downloadMode"
+            ) { m ->
+            Column(Modifier.fillMaxSize()) {
+            if (m == 0) {
                 SharePanel(
                     vm = vm,
                     compact = compact,
@@ -117,7 +125,6 @@ fun DownloadScreen(vm: GeZiViewModel) {
                     parsing = parsing,
                     loadingLinks = loadingLinks,
                     onParse = vm::parseShare,
-                    onScan = { qrLauncher.launch("image/*") },
                     onFavorite = vm::favoriteCurrent
                 )
                 if (parseError.isNotEmpty()) {
@@ -126,7 +133,13 @@ fun DownloadScreen(vm: GeZiViewModel) {
                 }
                 Spacer(Modifier.height(14.dp))
 
-                if (files.isEmpty() && !parsing) {
+                AnimatedContent(
+                    targetState = Triple(files.isEmpty() && !parsing, files, sharePath),
+                    transitionSpec = { fadeIn(tween(200)).togetherWith(fadeOut(tween(120))) },
+                    label = "shareFiles"
+                ) { state ->
+                if (state.first) {
+                    Column {
                     TipCard(
                         "小贴士：把分享链接粘贴到上方即可解析；带提取码的完整文案（如「链接：… 提取码：abcd」）也能直接识别。"
                     )
@@ -136,12 +149,13 @@ fun DownloadScreen(vm: GeZiViewModel) {
                         "解析后会在这里列出文件，勾选即可下载",
                         Icons.Filled.Cloud
                     )
+                    }
                 } else {
                     FileListArea(
                         loading = parsing,
-                        files = files,
+                        files = state.second,
                         selected = selected,
-                        path = sharePath,
+                        path = state.third,
                         onBack = { vm.shareBack() },
                         onToggle = vm::toggleSelection,
                         onOpenDir = vm::openShareDir,
@@ -152,7 +166,8 @@ fun DownloadScreen(vm: GeZiViewModel) {
                         loadingLinks = loadingLinks
                     )
                 }
-            } else if (mode == 1) {
+                }
+            } else if (m == 1) {
                 OwnDriveArea(
                     vm = vm,
                     compact = compact,
@@ -166,6 +181,8 @@ fun DownloadScreen(vm: GeZiViewModel) {
                 )
             } else {
                 DirectLinkPanel(vm)
+            }
+            }
             }
             }
         }
@@ -226,7 +243,6 @@ private fun SharePanel(
     parsing: Boolean,
     loadingLinks: Boolean,
     onParse: () -> Unit,
-    onScan: () -> Unit,
     onFavorite: () -> Unit
 ) {
     GeZiCard(Modifier.fillMaxWidth(), padding = if (compact) 12.dp else 16.dp) {
@@ -234,7 +250,6 @@ private fun SharePanel(
             Row(verticalAlignment = Alignment.CenterVertically) {
                 AppTextField(input, onInput, Modifier.weight(1f), placeholder = "粘贴分享链接…")
                 Spacer(Modifier.width(4.dp))
-                IconActionButton(Icons.Filled.QrCodeScanner, onScan, contentDescription = "识别二维码")
                 IconActionButton(Icons.Filled.StarBorder, onFavorite, contentDescription = "收藏链接")
             }
             Spacer(Modifier.height(8.dp))
@@ -250,7 +265,6 @@ private fun SharePanel(
             Row(verticalAlignment = Alignment.CenterVertically) {
                 AppTextField(input, onInput, Modifier.weight(1f), placeholder = "粘贴分享链接…")
                 Spacer(Modifier.width(6.dp))
-                IconActionButton(Icons.Filled.QrCodeScanner, onScan, contentDescription = "识别二维码")
                 IconActionButton(Icons.Filled.StarBorder, onFavorite, contentDescription = "收藏链接")
                 Spacer(Modifier.width(6.dp))
                 AppTextField(
@@ -529,9 +543,8 @@ private fun HistoryDialog(vm: GeZiViewModel, onDismiss: () -> Unit) {
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(GeZiDimen.buttonRadius))
                             .clickable {
-                                vm.setInput(item.url)
-                                vm.parseShare()
                                 onDismiss()
+                                vm.openHistoryItem(item)
                             }
                             .padding(vertical = 9.dp, horizontal = 6.dp),
                         verticalAlignment = Alignment.CenterVertically
@@ -591,9 +604,8 @@ private fun FavoritesDialog(vm: GeZiViewModel, onDismiss: () -> Unit) {
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(GeZiDimen.buttonRadius))
                             .clickable {
-                                vm.setInput(item.url)
-                                vm.parseShare()
                                 onDismiss()
+                                vm.openHistoryItem(item)
                             }
                             .padding(vertical = 9.dp, horizontal = 6.dp),
                         verticalAlignment = Alignment.CenterVertically
@@ -636,65 +648,143 @@ private fun FavoritesDialog(vm: GeZiViewModel, onDismiss: () -> Unit) {
 
 @Composable
 private fun DirectLinkPanel(vm: GeZiViewModel) {
-    var url by remember { mutableStateOf("") }
-    var webdav by remember { mutableStateOf(false) }
-    var user by remember { mutableStateOf("") }
-    var pass by remember { mutableStateOf("") }
-    Column(Modifier.fillMaxSize()) {
-        AppTextField(
-            value = url,
-            onValueChange = { url = it },
-            modifier = Modifier.fillMaxWidth(),
-            placeholder = "https://example.com/file.zip"
-        )
-        Spacer(Modifier.height(10.dp))
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            SolidButton(
-                text = "开始下载",
-                onClick = {
-                    val u = url.trim().lowercase()
-                    when {
-                        u.startsWith("ftp://") || u.startsWith("sftp://") ->
-                            vm.downloadRemoteLink(url, user, pass)
-                        webdav -> vm.downloadWebdav(url, user, pass)
-                        else -> vm.downloadDirectLink(url)
-                    }
-                },
-                enabled = url.isNotBlank()
+    val colors = geziColors
+    val url by vm.directUrl.collectAsState()
+    val probeStatus by vm.remoteProbeStatus.collectAsState()
+    var manualScheme by remember { mutableStateOf(0) }
+    val store = com.gezi.downloader.AppContext.settingsStore
+    val lower = url.trim().lowercase()
+    val detected = when {
+        lower.startsWith("ftp://") -> "ftp"
+        lower.startsWith("sftp://") -> "sftp"
+        lower.startsWith("webdav://") || lower.startsWith("webdavs://") ||
+            lower.startsWith("dav://") || lower.startsWith("davs://") -> "webdav"
+        lower.startsWith("http://") || lower.startsWith("https://") -> "http"
+        else -> ""
+    }
+    val scheme = when (manualScheme) {
+        1 -> "webdav"
+        2 -> "ftp"
+        3 -> "sftp"
+        else -> if (detected == "http") "webdav" else detected
+    }
+    val credKey = when (scheme) {
+        "webdav" -> "webdav"
+        "ftp" -> "ftp"
+        "sftp" -> "sftp"
+        else -> "direct"
+    }
+    var user by remember(credKey) { mutableStateOf(if (credKey == "direct") "" else store.remoteUser(credKey)) }
+    var pass by remember(credKey) { mutableStateOf(if (credKey == "direct") "" else store.remotePass(credKey)) }
+
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
+        GeZiCard(Modifier.fillMaxWidth(), padding = 14.dp) {
+            AppTextField(
+                value = url,
+                onValueChange = { vm.setDirectUrl(it) },
+                modifier = Modifier.fillMaxWidth(),
+                placeholder = "https://… / webdavs://… / ftp://… / sftp://…"
             )
-            Spacer(Modifier.width(8.dp))
-            GhostButton("内置浏览器打开", {
-                if (url.isBlank()) vm.toast("先输入要打开的网址")
-                else vm.requestOpenBrowser(url)
-            })
-        }
-        Spacer(Modifier.height(2.dp))
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            GhostButton(if (webdav) "账号 ✓" else "账号（WebDAV/FTP/SFTP）", { webdav = !webdav })
-        }
-        if (webdav) {
+            Spacer(Modifier.height(10.dp))
+            Row(
+                Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                val labels = listOf("自动识别", "WebDAV", "FTP", "SFTP")
+                labels.forEachIndexed { i, label ->
+                    val active = manualScheme == i
+                    Box(
+                        Modifier
+                            .clip(RoundedCornerShape(GeZiDimen.buttonRadius))
+                            .background(if (active) colors.textPrimary else colors.surfaceSunken)
+                            .clickable { manualScheme = i }
+                            .padding(horizontal = 12.dp, vertical = 7.dp)
+                    ) {
+                        Text(
+                            label, fontSize = 12.sp,
+                            color = if (active) colors.surface else colors.textSecondary,
+                            fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal
+                        )
+                    }
+                }
+            }
             Spacer(Modifier.height(8.dp))
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                AppTextField(
-                    value = user,
-                    onValueChange = { user = it },
-                    modifier = Modifier.weight(1f),
-                    placeholder = "用户名"
+            TertiaryText(
+                when (detected) {
+                    "ftp" -> "已识别：FTP 协议（默认端口 21，支持断点续传）"
+                    "sftp" -> "已识别：SFTP 协议（默认端口 22，SSH 密码认证）"
+                    "webdav" -> "已识别：WebDAV 协议（webdav:// 走 HTTP，webdavs:// 走 HTTPS）"
+                    "http" -> "已识别：HTTP(S) 直链 / WebDAV 文件地址"
+                    else -> "支持 HTTP(S)、WebDAV(webdav:// / webdavs://)、FTP、SFTP 地址"
+                },
+                maxLines = 2
+            )
+            val showCreds = scheme == "ftp" || scheme == "sftp" ||
+                (scheme == "webdav" && (manualScheme == 1 || detected == "webdav"))
+            if (showCreds) {
+                Spacer(Modifier.height(10.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    AppTextField(
+                        value = user,
+                        onValueChange = { user = it },
+                        modifier = Modifier.weight(1f),
+                        placeholder = when (scheme) {
+                            "sftp" -> "SFTP 用户名"
+                            "ftp" -> "FTP 用户名（匿名可留空）"
+                            else -> "WebDAV 用户名"
+                        }
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    AppTextField(
+                        value = pass,
+                        onValueChange = { pass = it },
+                        modifier = Modifier.weight(1f),
+                        placeholder = "密码"
+                    )
+                }
+                Spacer(Modifier.height(4.dp))
+                TertiaryText("账号密码会按协议保存在本机设置中，下次自动填入。")
+            }
+            Spacer(Modifier.height(10.dp))
+            Row(
+                Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                SolidButton(
+                    text = "开始下载",
+                    onClick = {
+                        when {
+                            lower.startsWith("ftp://") || lower.startsWith("sftp://") ->
+                                vm.downloadRemoteLink(url, user, pass)
+                            scheme == "webdav" && manualScheme == 1 && detected == "http" -> vm.downloadWebdav(url, user, pass)
+                            detected == "webdav" || manualScheme == 1 -> vm.downloadWebdav(url, user, pass)
+                            detected == "http" -> vm.downloadDirectLink(url)
+                            scheme == "ftp" -> vm.downloadRemoteLink(url, user, pass)
+                            scheme == "sftp" -> vm.downloadRemoteLink(url, user, pass)
+                            else -> vm.downloadDirectLink(url)
+                        }
+                    },
+                    enabled = url.isNotBlank()
                 )
-                Spacer(Modifier.width(6.dp))
-                AppTextField(
-                    value = pass,
-                    onValueChange = { pass = it },
-                    modifier = Modifier.weight(1f),
-                    placeholder = "密码"
-                )
+                SecondaryButton("测试连接", { vm.testRemoteLink(url, user, pass) })
+                if (lower.startsWith("http://") || lower.startsWith("https://")) {
+                    GhostButton("内置浏览器打开", {
+                        if (url.isBlank()) vm.toast("先输入要打开的网址") else vm.requestOpenBrowser(url)
+                    })
+                }
+            }
+            if (probeStatus.isNotEmpty()) {
+                Spacer(Modifier.height(8.dp))
+                Text(probeStatus, fontSize = 12.sp, color = colors.textSecondary)
             }
         }
-        Spacer(Modifier.height(14.dp))
+        Spacer(Modifier.height(12.dp))
         TipCard(
-            "支持 HTTP(S) 直链、ftp:// 与 sftp:// 地址；直链自动分片多线程下载。" +
-                "WebDAV 或 FTP/SFTP 点「账号」填写用户名/密码；" +
-                "站点下载链接可用「内置浏览器打开」后直接接管下载。"
+            "直链自动分片多线程下载；WebDAV 使用 HTTP Basic 认证，FTP/SFTP 填账号后可直接下载并按账号保存。" +
+                "部分网盘/服务器会限制多线程或要求正确的端口，可在地址中显式写出端口；" +
+                "网页里的下载链接也可以用「内置浏览器打开」后直接接管下载。"
         )
     }
 }

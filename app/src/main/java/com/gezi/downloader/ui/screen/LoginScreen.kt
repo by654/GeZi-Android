@@ -6,13 +6,13 @@ import android.net.Uri
 import android.webkit.CookieManager
 import android.webkit.WebChromeClient
 import android.webkit.WebSettings
-import android.webkit.WebStorage
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -21,7 +21,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AccountCircle
 import androidx.compose.material.icons.filled.ContentPaste
 import androidx.compose.material.icons.filled.Delete
-import androidx.compose.material.icons.filled.QrCodeScanner
 import androidx.compose.material.icons.filled.VerifiedUser
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
@@ -56,8 +55,11 @@ fun LoginScreen(vm: GeZiViewModel) {
     var activePan by remember { mutableStateOf<PanKind?>(null) }
     var loginMethod by remember { mutableStateOf(0) }
     var accountListPan by remember { mutableStateOf<PanKind?>(null) }
-
-    LaunchedEffect(Unit) { vm.validateAllAccounts() }
+    val cookieImporter = rememberLauncherForActivityResult(
+        ActivityResultContracts.GetContent()
+    ) { uri: Uri? ->
+        if (uri != null) vm.importCookiePackage(uri)
+    }
 
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val columns = when {
@@ -86,10 +88,12 @@ fun LoginScreen(vm: GeZiViewModel) {
                         "网盘账号", fontSize = 14.sp, fontWeight = FontWeight.SemiBold,
                         color = colors.textPrimary, modifier = Modifier.weight(1f)
                     )
-                    GhostButton("导出 Cookie", { vm.exportCookies() })
+                    SecondaryButton("导入 Cookie 包", { cookieImporter.launch("*/*") })
+                    Spacer(Modifier.width(6.dp))
+                    SecondaryButton("导出 Cookie 包", { vm.exportCookies() })
                 }
                 TertiaryText(
-                    "四家可同时登录。登录失败可以重试，或点「登录账号」换一种方式。凭证只加密存在本机，不外传。",
+                    "四家可同时登录。登录时先粘贴 Cookie（或选择内嵌浏览器登录），也可直接导入导出的 Cookie 压缩包。凭证只加密存在本机，不外传。",
                     Modifier.padding(top = 8.dp)
                 )
             }
@@ -123,7 +127,7 @@ fun LoginScreen(vm: GeZiViewModel) {
             }
 
             Spacer(Modifier.height(6.dp))
-            TipCard("提示：夸克 / UC / 迅雷都用「网页登录」最省事（迅雷会自动抓取登录记录）；阿里需要粘贴 refresh_token。凭证仅加密保存在本机。")
+            TipCard("提示：夸克 / UC / 迅雷可在登录弹窗中选择「内嵌浏览器登录」（迅雷会自动抓取登录记录）；阿里需要粘贴 refresh_token。Cookie 包为导出的 zip 压缩包。凭证仅加密保存在本机。")
         }
     }
 
@@ -173,10 +177,10 @@ private fun PanCard(
         Spacer(Modifier.height(4.dp))
         TertiaryText(
             when (kind) {
-                PanKind.Quark -> "扫码或内嵌登录"
-                PanKind.Uc -> "内嵌登录或粘贴 Cookie"
+                PanKind.Quark -> "粘贴 Cookie 或内嵌浏览器登录"
+                PanKind.Uc -> "粘贴 Cookie 或内嵌浏览器登录"
                 PanKind.Aliyun -> "粘贴 refresh_token"
-                PanKind.Xunlei -> "扫码 / 网页登录（自动抓取）"
+                PanKind.Xunlei -> "内嵌浏览器登录（自动抓取）或粘贴 Cookie"
                 PanKind.GitHub -> "GitHub 无需登录"
                 PanKind.Direct -> "直链下载无需登录"
                 PanKind.Ftp -> "FTP 下载无需登录"
@@ -220,26 +224,11 @@ private fun LoginDialog(
     onDismiss: () -> Unit
 ) {
     val colors = geziColors
-    val context = LocalContext.current
     var pasted by remember { mutableStateOf("") }
-    var qrResult by remember { mutableStateOf("") }
+    var showWeb by remember { mutableStateOf(false) }
+    var showHelp by remember { mutableStateOf(false) }
 
-    val qrLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.GetContent()
-    ) { uri: Uri? ->
-        if (uri != null) {
-            qrResult = decodeQrFromUri(context, uri) ?: "未能识别二维码"
-            if (qrResult.startsWith("http") || qrResult.contains("pan.")) {
-                vm.setInput(qrResult)
-                vm.toast("已识别链接，请到「下载」页解析")
-            }
-        }
-    }
-
-    val methods = listOf("扫码 / 网页登录", "粘贴凭证", "扫码识别")
-    val current = method.coerceIn(0, methods.lastIndex)
-
-    if (current == 0) {
+    if (showWeb) {
         WebLoginDialog(
             kind = kind,
             onDismiss = onDismiss,
@@ -251,84 +240,59 @@ private fun LoginDialog(
                     onDismiss()
                 }
             },
-            onSwitchPaste = { onMethod(1) }
+            onSwitchPaste = { showWeb = false }
         )
         return
     }
 
     GeZiDialog("登录 ${panLabel(kind)}", onDismiss, width = 520.dp) {
-        Segmented(methods, current, onMethod)
-        Spacer(Modifier.height(14.dp))
-
-        if (methods[current] == "扫码识别") {
-            TertiaryText("从相册选择分享二维码图片，识别出的链接会填到下载页。")
-            Spacer(Modifier.height(12.dp))
-            SecondaryButton("选择图片", { qrLauncher.launch("image/*") }, icon = Icons.Filled.QrCodeScanner)
-            if (qrResult.isNotEmpty()) {
-                Spacer(Modifier.height(10.dp))
-                Box(
-                    Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(GeZiDimen.inputRadius))
-                        .background(colors.surfaceSunken)
-                        .padding(10.dp)
-                ) {
-                    Text(qrResult, fontSize = 12.sp, color = colors.textSecondary)
-                }
+        TertiaryText(
+            when (kind) {
+                PanKind.Quark -> "请粘贴浏览器登录 pan.quark.cn 后的 Cookie（整行，含 __pus / __puus），再点「保存并校验」。"
+                PanKind.Uc -> "请粘贴浏览器登录 drive.uc.cn 后的 Cookie 整行，再点「保存并校验」。"
+                PanKind.Aliyun -> "请粘贴 refresh_token（或从浏览器登录页复制完整凭证），再点「保存并校验」。"
+                PanKind.Xunlei -> "请粘贴迅雷登录凭证（xlrec:… 记录或浏览器导出的 Cookie）；也可以点下方「内嵌浏览器登录」自动抓取。"
+                else -> "请粘贴该网盘的登录 Cookie。"
             }
-        } else {
-            TertiaryText(
-                when (kind) {
-                    PanKind.Quark ->
-                        "在浏览器登录 pan.quark.cn 后，按 F12 → Network → 复制任意请求的 Cookie 整行粘贴。"
-                    PanKind.Uc ->
-                        "在浏览器登录 drive.uc.cn 后，复制请求头里的 Cookie 整行粘贴。"
-                    PanKind.Aliyun ->
-                        "需 refresh_token。可用官方开放接口换取，或从旧设备导出后粘贴。"
-                    PanKind.Xunlei ->
-                        "推荐用「扫码 / 网页登录」让 App 自动抓取（含设备号与验证码种子）。\n" +
-                            "也可粘贴别处导出的 xlrec:… 记录；单独粘贴 a1. 开头的 refresh_token 通常无效——" +
-                            "它和浏览器设备号绑定，且用一次就轮换。"
-                    PanKind.GitHub -> "GitHub 无需登录，直接到「GitHub」页粘贴仓库或 Release 链接。"
-                    PanKind.Direct -> "直链下载无需登录，直接在「下载 → 直链」粘贴链接即可。"
-                    PanKind.Ftp -> "FTP 下载无需登录，直接在「下载 → 直链」粘贴 ftp:// 地址。"
-                    PanKind.Sftp -> "SFTP 下载无需登录，直接在「下载 → 直链」粘贴 sftp:// 地址。"
-                }
-            )
-            Spacer(Modifier.height(12.dp))
-            val pasteScroll = rememberScrollState()
-            Box(
-                Modifier
-                    .fillMaxWidth()
-                    .heightIn(max = 170.dp)
-                    .verticalScroll(pasteScroll)
-            ) {
-                AppTextField(
-                    pasted, { pasted = it },
-                    Modifier.fillMaxWidth().heightIn(min = 90.dp),
-                    placeholder = "粘贴到这里",
-                    singleLine = false
-                )
-            }
+        )
+        Spacer(Modifier.height(10.dp))
+        AppTextField(
+            pasted, { pasted = it },
+            Modifier.fillMaxWidth().heightIn(min = 110.dp),
+            placeholder = "在此粘贴 Cookie / 凭证",
+            singleLine = false
+        )
+        Spacer(Modifier.height(6.dp))
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            TertiaryText("已捕获 ${pasted.length} 字符")
+            Spacer(Modifier.weight(1f))
+            GhostButton(if (showHelp) "收起说明" else "如何获取 Cookie？", { showHelp = !showHelp })
+        }
+        if (showHelp) {
             Spacer(Modifier.height(6.dp))
-            TertiaryText("内容较长时窗口内可上下滑动；已捕获 ${pasted.length} 字符")
-            Spacer(Modifier.height(12.dp))
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                GhostButton("取消", onDismiss)
-                Spacer(Modifier.width(6.dp))
-                SolidButton(
-                    "保存并校验",
-                    {
-                        if (pasted.isBlank()) {
-                            vm.toast("内容不能为空")
-                        } else {
-                            vm.saveAccount(kind, pasted.trim())
-                            onDismiss()
-                        }
-                    },
-                    icon = Icons.Filled.ContentPaste
-                )
-            }
+            TipCard(
+                "电脑浏览器登录对应网盘后，按 F12 → Network（网络）→ 点任意一条请求 → 在请求头里复制 Cookie 的整行内容；" +
+                    "阿里云盘需要 refresh_token。也可以在登录弹窗里选择「内嵌浏览器登录」，登录后切回本方式会自动回填。"
+            )
+        }
+        Spacer(Modifier.height(14.dp))
+        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically) {
+            SecondaryButton("内嵌浏览器登录", { showWeb = true })
+            Spacer(Modifier.width(8.dp))
+            Spacer(Modifier.weight(1f))
+            GhostButton("取消", onDismiss)
+            Spacer(Modifier.width(6.dp))
+            SolidButton(
+                "保存并校验",
+                {
+                    if (pasted.isBlank()) vm.toast("内容不能为空")
+                    else {
+                        vm.saveAccount(kind, pasted.trim())
+                        onDismiss()
+                    }
+                },
+                icon = Icons.Filled.ContentPaste
+            )
         }
     }
 }
@@ -492,11 +456,11 @@ private fun WebLoginDialog(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    "${panLabel(kind)} · 扫码 / 网页登录",
+                    "${panLabel(kind)} · 内嵌浏览器登录",
                     fontSize = 14.sp, fontWeight = FontWeight.SemiBold,
-                    color = geziColors.textPrimary, modifier = Modifier.weight(1f)
+                    color = geziColors.textPrimary, modifier = Modifier.weight(1f), maxLines = 1
                 )
-                GhostButton("粘贴方式", onSwitchPaste)
+                GhostButton("返回 Cookie 登录", onSwitchPaste)
                 Spacer(Modifier.width(4.dp))
                 GhostButton("取消", onDismiss)
                 Spacer(Modifier.width(4.dp))
@@ -534,16 +498,7 @@ private fun WebLoginDialog(
                             settings.cacheMode = WebSettings.LOAD_DEFAULT
                             CookieManager.getInstance().setAcceptCookie(true)
                             CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
-                            WebStorage.getInstance().deleteAllData()
-                            webChromeClient = object : WebChromeClient() {
-                                override fun onConsoleMessage(msg: android.webkit.ConsoleMessage): Boolean {
-                                    com.gezi.downloader.util.LogStore.w(
-                                        "WebView",
-                                        "[${panShortLabel(kind)}] ${msg.message()} @${msg.sourceId()}:${msg.lineNumber()}"
-                                    )
-                                    return true
-                                }
-                            }
+                            webChromeClient = WebChromeClient()
                             webViewClient = object : WebViewClient() {
                                 override fun onPageFinished(view: WebView?, url: String?) {
                                     super.onPageFinished(view, url)
@@ -603,7 +558,7 @@ private fun WebLoginDialog(
                                                         }
                                                     }
                                                 } else {
-                                                    loadingText = "页面加载异常，可点「粘贴方式」改用 Cookie 登录"
+                                                    loadingText = "页面加载异常，可点「返回 Cookie 登录」手动粘贴"
                                                 }
                                             }
                                         }
@@ -639,8 +594,8 @@ private fun WebLoginDialog(
                     when {
                         credential != null -> "已识别登录状态，正在保存账号…"
                         loadingText.isNotEmpty() -> loadingText
-                        cookie.isEmpty() -> "用手机 App 扫描页面上的二维码，或在页面内登录（可双指放大页面）"
-                        else -> "等待扫码确认…（已捕获 ${cookie.length} 字符 Cookie）"
+                        cookie.isEmpty() -> "请在页面内完成登录（可双指放大页面），登录成功后会自动保存"
+                        else -> "等待登录完成…（已捕获 ${cookie.length} 字符 Cookie）"
                     },
                     Modifier.weight(1f)
                 )

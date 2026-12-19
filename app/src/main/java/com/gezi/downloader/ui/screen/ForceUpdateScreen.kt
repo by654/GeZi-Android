@@ -29,6 +29,8 @@ import com.gezi.downloader.ui.component.GhostButton
 import com.gezi.downloader.ui.component.SecondaryButton
 import com.gezi.downloader.ui.component.SolidButton
 import com.gezi.downloader.ui.component.TertiaryText
+import com.gezi.downloader.ui.component.formatTaskSize
+import com.gezi.downloader.ui.component.formatTaskSpeed
 import com.gezi.downloader.ui.theme.GeZiDimen
 import com.gezi.downloader.ui.theme.geziColors
 import com.gezi.downloader.util.Format
@@ -97,7 +99,7 @@ fun ForceUpdateScreen(vm: GeZiViewModel, info: ForceUpdateInfo) {
                     } else 0f
                     Text(
                         "${task.task.name}  ${(p * 100).toInt()}%  " +
-                            "${Format.bytes(task.progress.downloaded)} / ${Format.bytes(task.progress.total)}",
+                            "${formatTaskSize(task.progress.downloaded)} / ${formatTaskSize(task.progress.total)}",
                         fontSize = 12.sp, color = colors.textPrimary
                     )
                     Spacer(Modifier.height(6.dp))
@@ -111,7 +113,7 @@ fun ForceUpdateScreen(vm: GeZiViewModel, info: ForceUpdateInfo) {
                             DownloadState.Completed -> "已下载完成，可以安装"
                             DownloadState.Failed -> "下载失败：${task.progress.error.ifEmpty { "未知错误" }}"
                             DownloadState.Canceled -> "下载已取消，可重新下载"
-                            else -> "速度 ${Format.speed(task.progress.speed)}"
+                            else -> "速度 ${formatTaskSpeed(task.progress.speed)}"
                         }
                     )
                 }
