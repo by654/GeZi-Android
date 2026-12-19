@@ -57,7 +57,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.gezi.downloader.core.PanKind
 import com.gezi.downloader.download.ChunkStatus
 import com.gezi.downloader.download.ChunkUi
 import com.gezi.downloader.download.DownloadState
@@ -571,9 +570,9 @@ private fun TaskDetail(info: TaskInfo) {
     val total = if (p.total > 0) p.total else info.task.size
 
     val history = st.speedHistory
-    Text("速度趋势", fontSize = 11.sp, color = colors.textTertiary)
-    Spacer(Modifier.height(4.dp))
     if (history.size >= 2) {
+        Text("速度趋势", fontSize = 11.sp, color = colors.textTertiary)
+        Spacer(Modifier.height(4.dp))
         SpeedChart(
             history = history,
             color = if (p.state == DownloadState.Completed) colors.success else colors.primary,
@@ -585,19 +584,8 @@ private fun TaskDetail(info: TaskInfo) {
             Spacer(Modifier.weight(1f))
             MonoText("峰值 ${formatTaskSpeed(history.maxOrNull() ?: 0)}", size = 10, color = colors.textTertiary)
         }
-    } else {
-        Box(
-            Modifier
-                .fillMaxWidth()
-                .height(58.dp)
-                .clip(RoundedCornerShape(GeZiDimen.badgeRadius))
-                .background(colors.surfaceSunken),
-            contentAlignment = Alignment.Center
-        ) {
-            TertiaryText("暂无速度采样（单连接下载或已完成任务会缺少曲线）")
-        }
+        Spacer(Modifier.height(10.dp))
     }
-    Spacer(Modifier.height(10.dp))
 
     Row(Modifier.fillMaxWidth()) {
         MetricTile("当前", formatTaskSpeed(p.speed), colors.primary, Modifier.weight(1f))
@@ -615,72 +603,34 @@ private fun TaskDetail(info: TaskInfo) {
             .background(colors.surfaceSunken)
             .padding(horizontal = 10.dp, vertical = 8.dp)
     ) {
-        DetailRow("大小", if (total > 0) formatTaskSize(total) else "—")
-        DetailRow("已下载", formatTaskSize(p.downloaded))
-        DetailRow(
-            "连接",
-            if (st.concurrencyCap > 0) "${st.activeChunks} / ${st.concurrencyCap} 路" else "${st.activeChunks} 路"
-        )
-        DetailRow(
-            "分片",
-            if (st.chunkTotal > 0) {
-                "${st.chunkDone} / ${st.chunkTotal}（每片约 ${formatTaskSize(total / st.chunkTotal)}）"
-            } else "—"
-        )
-        DetailRow(
-            "剩余时间",
-            when {
-                p.state == DownloadState.Completed -> "已完成"
-                p.state == DownloadState.Running && p.speed > 0 && total > p.downloaded ->
-                    formatEta((total - p.downloaded) / p.speed)
-                p.state == DownloadState.Paused -> "已暂停（继续后计算）"
-                else -> "—"
-            }
-        )
-        DetailRow("已用时间", if (st.elapsedMs > 0) formatEta(st.elapsedMs / 1000) else "未记录")
-        DetailRow("节点", st.host.ifBlank { "未记录" })
-        DetailRow("直链池", if (st.linkPoolSize > 0) "${st.linkPoolSize + 1} 条" else "1 条")
-        DetailRow("换链", "${st.healCount} 次", if (st.healCount > 0) colors.warning else colors.textSecondary)
-        DetailRow("重试", "${st.retryCount} 次", if (st.retryCount > 0) colors.warning else colors.textSecondary)
-        DetailRow(
-            "校验",
-            st.verifyState.ifBlank { "未校验" },
-            when {
-                st.verifyState.startsWith("失败") -> colors.danger
-                st.verifyState.isNotEmpty() -> colors.success
-                else -> colors.textSecondary
-            }
-        )
-        DetailRow(
-            "续传",
-            if (info.task.resumable) "支持 · 断点续传" else "不支持 · 单连接从头下载",
-            if (info.task.resumable) colors.textSecondary else colors.warning
-        )
-        val sourceLabel = when (info.task.panKind) {
-            PanKind.Direct -> "直链"
-            PanKind.Ftp -> "FTP"
-            PanKind.Sftp -> "SFTP"
-            PanKind.GitHub -> "GitHub"
-            else -> if (info.task.fromShare) "分享链接" else "我的网盘"
+        DetailRow("连接", if (st.concurrencyCap > 0) "${st.activeChunks} / ${st.concurrencyCap} 路" else "${st.activeChunks} 路")
+        if (st.chunkTotal > 0) {
+            DetailRow(
+                "分片",
+                "${st.chunkDone} / ${st.chunkTotal}" +
+                    if (st.chunkTotal > 0) "（每片约 ${formatTaskSize(total / st.chunkTotal)}）" else ""
+            )
         }
-        DetailRow("来源", sourceLabel)
-        DetailRow(
-            "优先级",
-            when (info.task.priority) {
-                2 -> "最高"
-                1 -> "较高"
-                -1 -> "较低"
-                else -> "普通"
-            }
-        )
-        DetailRow(
-            "单任务限速",
-            if (info.task.maxSpeedKB <= 0) "不限速"
-            else if (info.task.maxSpeedKB >= 1024) "%.1f MB/s".format(info.task.maxSpeedKB / 1024f)
-            else "${info.task.maxSpeedKB} KB/s"
-        )
-        DetailRow("链接", info.task.url)
-        DetailRow("保存到", info.filePath.ifBlank { "—" })
+        if (p.state == DownloadState.Running && p.speed > 0 && total > p.downloaded) {
+            DetailRow("剩余时间", formatEta((total - p.downloaded) / p.speed))
+        }
+        if (st.elapsedMs > 0) DetailRow("已用时间", formatEta(st.elapsedMs / 1000))
+        if (st.host.isNotEmpty()) DetailRow("节点", st.host)
+        DetailRow("直链池", if (st.linkPoolSize > 0) "${st.linkPoolSize + 1} 条" else "1 条")
+        if (st.healCount > 0) DetailRow("换链", "${st.healCount} 次", colors.warning)
+        if (st.retryCount > 0) DetailRow("重试", "${st.retryCount} 次", colors.warning)
+        if (st.verifyState.isNotEmpty()) {
+            DetailRow(
+                "校验",
+                st.verifyState,
+                if (st.verifyState.startsWith("失败")) colors.danger else colors.success
+            )
+        }
+        if (!info.task.resumable) {
+            DetailRow("续传", "不支持 · 单连接从头下载", colors.warning)
+        }
+        DetailRow("来源", if (info.task.fromShare) "分享链接" else "我的网盘")
+        if (info.filePath.isNotEmpty()) DetailRow("保存到", info.filePath)
     }
 }
 
